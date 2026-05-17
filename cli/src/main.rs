@@ -132,7 +132,7 @@ struct Args {
     min_consistency: Option<f64>,
 
     #[command(subcommand)]
-    generate: GeneratorArgs,
+    generate: Option<GeneratorArgs>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -152,25 +152,44 @@ fn main() -> io::Result<()> {
     let cli = Args::parse();
 
     let mut rng = rand::rng();
-    let set_string = read_pipe();
-    let set = set_string
-        .split('\n')
-        .filter(|line| !line.is_empty())
-        .collect_vec();
-
-    if set.len() <= 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Input stream doesn't contain words",
-        ));
-    }
+    let input = read_pipe();
 
     let min_wpm = cli.min_wpm.unwrap_or(0.);
     let min_accuracy = cli.min_accuracy.unwrap_or(0.);
     let min_consistency = cli.min_consistency.unwrap_or(0.);
 
     match cli.generate {
-        GeneratorArgs::Random { words } => {
+        None => {
+            if input.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Input stream is empty",
+                ));
+            }
+
+            let mut all_results = Vec::<(TestResult, String)>::new();
+            run_test_with_requirement(
+                &input,
+                min_wpm,
+                min_accuracy,
+                min_consistency,
+                &mut all_results,
+            )?;
+            print_final_result(all_results);
+        }
+        Some(GeneratorArgs::Random { words }) => {
+            let set = input
+                .split('\n')
+                .filter(|line| !line.is_empty())
+                .collect_vec();
+
+            if set.len() <= 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Input stream doesn't contain words",
+                ));
+            }
+
             let mut all_results = Vec::<(TestResult, String)>::new();
             let test = generator::random(&mut rng, &set, words);
 
@@ -184,10 +203,22 @@ fn main() -> io::Result<()> {
 
             print_final_result(all_results);
         }
-        GeneratorArgs::Permutation {
+        Some(GeneratorArgs::Permutation {
             combination,
             repetition,
-        } => {
+        }) => {
+            let set = input
+                .split('\n')
+                .filter(|line| !line.is_empty())
+                .collect_vec();
+
+            if set.len() <= 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Input stream doesn't contain words",
+                ));
+            }
+
             let mut all_results = Vec::<(TestResult, String)>::new();
             let permutations = generator::permutate(&mut rng, set.clone(), combination, repetition);
             let len = permutations.len();
