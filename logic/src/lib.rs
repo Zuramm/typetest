@@ -205,9 +205,6 @@ pub fn correct_input_words(
                     kinds.push(InputKind::Additional);
                 }
                 text.character(*c);
-                if text.cursor() == chars.len() {
-                    break;
-                }
             }
             Input::DeleteLetter => {
                 text.delete_letter();
