@@ -166,63 +166,76 @@ pub fn correct_input_words(
     let chars = expected.chars().collect_vec();
     let mut positions = Vec::<usize>::new();
     let mut kinds = Vec::<InputKind>::new();
+    let mut expected_pos = Cursor::new();
 
     for input in inputs {
         match input {
             Input::Character(c) => {
-                positions.push(text.cursor());
-                if let Some(expected_c) = chars.get(text.cursor()) {
-                    if expected_c == c {
+                if let Some(&expected_c) = chars.get(expected_pos.position()) {
+                    if expected_c == *c {
+                        positions.push(expected_pos.position());
                         kinds.push(InputKind::Correct);
+                        expected_pos.input(expected_c);
                     } else if !expected_c.is_whitespace() && c.is_whitespace() {
-                        while chars
-                            .get(text.cursor() + 1)
-                            .is_some_and(|c1| !c1.is_whitespace())
-                        {
-                            text.character(' ');
-                            positions.push(text.cursor());
+                        while let Some(&c1) = chars.get(expected_pos.position()) {
+                            if c1.is_whitespace() {
+                                break;
+                            }
+                            positions.push(expected_pos.position());
                             kinds.push(InputKind::Missed);
+                            expected_pos.input(c1);
                         }
-                        while chars
-                            .get(text.cursor() + 1)
-                            .is_some_and(|c1| c1.is_whitespace())
-                        {
-                            text.character(' ');
-                            positions.push(text.cursor());
+                   
+                        while let Some(&c1) = chars.get(expected_pos.position()) {
+                            if !c1.is_whitespace() || c1 == *c {
+                                break;
+                            }
+                            positions.push(expected_pos.position());
                             kinds.push(InputKind::Missed);
+                            expected_pos.input(c1);
                         }
-                        if let Some(expected_c) = chars.get(text.cursor()) {
-                            if expected_c == c {
+                   
+                        positions.push(expected_pos.position());
+                        
+                        if let Some(&found_c) = chars.get(expected_pos.position()) {
+                            if found_c == *c {
                                 kinds.push(InputKind::Correct);
+                                expected_pos.input(found_c);
                             } else {
                                 kinds.push(InputKind::Incorrect);
+                                expected_pos.input(found_c);
                             }
                         }
                     } else {
+                        positions.push(expected_pos.position());
                         kinds.push(InputKind::Incorrect);
+                        expected_pos.input(expected_c);
                     }
                 } else {
+                    positions.push(expected_pos.position());
                     kinds.push(InputKind::Additional);
                 }
                 text.character(*c);
             }
             Input::DeleteLetter => {
                 text.delete_letter();
+                expected_pos.delete_letter();
             }
             Input::DeleteWord => {
                 text.delete_word();
+                expected_pos.delete_word();
             }
         }
     }
 
-    let position = text.cursor();
-
-    for p in position..expected.len() {
+    for p in expected_pos.position()..chars.len() {
         positions.push(p);
         kinds.push(InputKind::Missed);
     }
 
-    (positions, kinds, text.into(), position == expected.len())
+    let is_done = expected_pos.position() == chars.len() && text.cursor() <= expected_pos.position();
+
+    (positions, kinds, text.into(), is_done)
 }
 
 pub fn output_text<'a>(
@@ -664,6 +677,22 @@ mod tests {
                 inputs!["on two"],
                 correction![o n - _ t w o],
                 "on two",
+                true,
+            ),
+
+            skip_word_with_other_whitespace: (
+                "one\ttwo",
+                inputs!["on "],
+                correction![o n - - & - -],
+                "on ",
+                false
+            ),
+
+            skip_word_with_delete_word: (
+                "one two three",
+                inputs!["on twp", delete_word, "two three"],
+                correction![o n - _ t w & t w o _ t h r e e],
+                "on two three",
                 true,
             ),
         }

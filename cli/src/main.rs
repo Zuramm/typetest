@@ -1,7 +1,7 @@
 use std::io::{self, Read, Write};
 use std::time::Instant;
 
-use clap::{command, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use itertools::Itertools;
 use logic::{
