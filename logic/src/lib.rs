@@ -19,57 +19,6 @@ pub enum InputKind {
     Missed,
 }
 
-pub struct Cursor {
-    position: usize,
-    spaces: Vec<usize>,
-}
-
-impl Cursor {
-    fn new() -> Self {
-        Self {
-            position: 0,
-            spaces: vec![],
-        }
-    }
-
-    fn position(&self) -> usize {
-        self.position
-    }
-
-    fn input(&mut self, c: char) -> usize {
-        if c.is_whitespace() {
-            self.spaces.push(self.position);
-        }
-        self.position += 1;
-        self.position
-    }
-
-    fn delete_letter(&mut self) -> usize {
-        if let Some(&last) = self.spaces.last() {
-            if last == self.position {
-                self.spaces.pop();
-            }
-        }
-        if self.position > 0 {
-            self.position -= 1;
-        }
-        self.position
-    }
-
-    fn delete_word(&mut self) -> usize {
-        let mut word_start = 0;
-        while self.position > 0 {
-            self.position -= 1;
-            word_start = self.spaces.pop().map_or(0, |s| s + 1);
-            if word_start <= self.position {
-                break;
-            }
-        }
-        self.position = word_start;
-        self.position
-    }
-}
-
 #[derive(Default)]
 pub struct InputText {
     text: String,
@@ -166,76 +115,153 @@ pub fn correct_input_words(
     let chars = expected.chars().collect_vec();
     let mut positions = Vec::<usize>::new();
     let mut kinds = Vec::<InputKind>::new();
-    let mut expected_pos = Cursor::new();
+    let mut expected_pos = 0usize;
+    // (pressed position, expected space index) for each typed whitespace
+    let mut space_jumps = Vec::<(usize, usize)>::new();
+    // alignment entries added per typed character (truncated when deleting whitespace)
+    let mut typed_alignments = Vec::<usize>::new();
 
     for input in inputs {
         match input {
             Input::Character(c) => {
-                if let Some(&expected_c) = chars.get(expected_pos.position()) {
-                    if expected_c == *c {
-                        positions.push(expected_pos.position());
-                        kinds.push(InputKind::Correct);
-                        expected_pos.input(expected_c);
-                    } else if !expected_c.is_whitespace() && c.is_whitespace() {
-                        while let Some(&c1) = chars.get(expected_pos.position()) {
-                            if c1.is_whitespace() {
-                                break;
+                let c = *c;
+                let align_start = kinds.len();
+
+                if c.is_whitespace() {
+                    let pressed = expected_pos;
+
+                    if let Some(&expected_c) = chars.get(expected_pos) {
+                        if expected_c == c {
+                            positions.push(expected_pos);
+                            kinds.push(InputKind::Correct);
+                            space_jumps.push((pressed, pressed));
+                            expected_pos += 1;
+                        } else if !expected_c.is_whitespace() {
+                            while chars
+                                .get(expected_pos)
+                                .is_some_and(|c1| !c1.is_whitespace())
+                            {
+                                positions.push(expected_pos);
+                                kinds.push(InputKind::Missed);
+                                expected_pos += 1;
                             }
-                            positions.push(expected_pos.position());
-                            kinds.push(InputKind::Missed);
-                            expected_pos.input(c1);
-                        }
-                   
-                        while let Some(&c1) = chars.get(expected_pos.position()) {
-                            if !c1.is_whitespace() || c1 == *c {
-                                break;
+
+                            while chars
+                                .get(expected_pos)
+                                .is_some_and(|c1| c1.is_whitespace() && *c1 != c)
+                            {
+                                positions.push(expected_pos);
+                                kinds.push(InputKind::Missed);
+                                expected_pos += 1;
                             }
-                            positions.push(expected_pos.position());
-                            kinds.push(InputKind::Missed);
-                            expected_pos.input(c1);
-                        }
-                   
-                        positions.push(expected_pos.position());
-                        
-                        if let Some(&found_c) = chars.get(expected_pos.position()) {
-                            if found_c == *c {
-                                kinds.push(InputKind::Correct);
-                                expected_pos.input(found_c);
+
+                            let space_position = expected_pos;
+                            if let Some(&found_c) = chars.get(expected_pos) {
+                                if found_c == c {
+                                    positions.push(expected_pos);
+                                    kinds.push(InputKind::Correct);
+                                    expected_pos += 1;
+                                } else {
+                                    positions.push(expected_pos);
+                                    kinds.push(InputKind::Incorrect);
+                                    expected_pos += 1;
+                                }
+                                space_jumps.push((pressed, space_position));
                             } else {
-                                kinds.push(InputKind::Incorrect);
-                                expected_pos.input(found_c);
+                                positions.push(expected_pos);
+                                kinds.push(InputKind::Additional);
+                                space_jumps.push((pressed, pressed));
                             }
+                        } else {
+                            positions.push(expected_pos);
+                            kinds.push(InputKind::Incorrect);
+                            expected_pos += 1;
+                            space_jumps.push((pressed, pressed));
                         }
                     } else {
-                        positions.push(expected_pos.position());
+                        positions.push(expected_pos);
+                        kinds.push(InputKind::Additional);
+                        space_jumps.push((pressed, pressed));
+                    }
+                } else if let Some(&expected_c) = chars.get(expected_pos) {
+                    if expected_c == c {
+                        positions.push(expected_pos);
+                        kinds.push(InputKind::Correct);
+                        expected_pos += 1;
+                    } else {
+                        positions.push(expected_pos);
                         kinds.push(InputKind::Incorrect);
-                        expected_pos.input(expected_c);
+                        expected_pos += 1;
                     }
                 } else {
-                    positions.push(expected_pos.position());
+                    positions.push(expected_pos);
                     kinds.push(InputKind::Additional);
                 }
-                text.character(*c);
+
+                typed_alignments.push(kinds.len() - align_start);
+                text.character(c);
             }
             Input::DeleteLetter => {
+                let removed = text.text().chars().last();
                 text.delete_letter();
-                expected_pos.delete_letter();
+
+                if removed.is_some_and(char::is_whitespace) {
+                    if let Some(align_count) = typed_alignments.pop() {
+                        let new_len = kinds.len().saturating_sub(align_count);
+                        kinds.truncate(new_len);
+                        positions.truncate(new_len);
+                    }
+                    if let Some((pressed, _)) = space_jumps.pop() {
+                        expected_pos = pressed;
+                    }
+                } else {
+                    typed_alignments.pop();
+                    if expected_pos > 0 {
+                        expected_pos -= 1;
+                    }
+                }
             }
             Input::DeleteWord => {
+                let typed_before: Vec<char> = text.text().chars().collect();
                 text.delete_word();
-                expected_pos.delete_word();
+                let typed_after = text.text().chars().count();
+                let removed = typed_before
+                    .into_iter()
+                    .skip(typed_after)
+                    .collect::<Vec<_>>();
+                typed_alignments.truncate(typed_alignments.len().saturating_sub(removed.len()));
+
+                let whitespace_removed = removed.iter().filter(|c| c.is_whitespace()).count();
+                let mut rewind_to = 0usize;
+                for _ in 0..whitespace_removed {
+                    if let Some((pressed, _)) = space_jumps.pop() {
+                        rewind_to = pressed;
+                    }
+                }
+
+                expected_pos = if whitespace_removed > 0 {
+                    rewind_to
+                } else {
+                    space_jumps
+                        .last()
+                        .map(|&(_, space_position)| space_position + 1)
+                        .unwrap_or(0)
+                };
             }
         }
     }
 
-    for p in expected_pos.position()..chars.len() {
+    for p in expected_pos..chars.len() {
         positions.push(p);
         kinds.push(InputKind::Missed);
     }
 
-    let is_done = expected_pos.position() == chars.len() && text.cursor() <= expected_pos.position();
+    let typed: String = text.into();
+    let is_done = expected_pos == chars.len()
+        && typed.chars().count() <= expected_pos
+        && !(typed != expected && typed.chars().all(char::is_whitespace));
 
-    (positions, kinds, text.into(), is_done)
+    (positions, kinds, typed, is_done)
 }
 
 pub fn output_text<'a>(
@@ -590,7 +616,8 @@ mod tests {
                 #[test]
                 fn $name() {
                     let (expected_text, inputs, expected_kinds, expected_output, expected_done): (&str, Vec<Input>, Vec<InputKind>, &str, bool) = $value;
-                    let (_, kinds, output, is_done) = correct_input_words(expected_text, &inputs);
+                    let (positions, kinds, output, is_done) = correct_input_words(expected_text, &inputs);
+                    assert_eq!(positions.len(), kinds.len());
                     assert_eq!(expected_kinds, kinds);
                     assert_eq!(expected_output, &output);
                     assert_eq!(expected_done, is_done);
@@ -695,96 +722,29 @@ mod tests {
                 "on two three",
                 true,
             ),
-        }
-    }
 
-    mod cursor {
-        use super::*;
-
-        macro_rules! test_cases  {
-            ($($name:ident: $value:expr,)*) => {
-            $(
-                #[test]
-                fn $name() {
-                    let (inputs, expected_positions) = $value;
-                    assert_eq!(expected_positions.len(), inputs.len() + 1, "expected positions should have one more value than inputs");
-
-                    let mut cursor = Cursor::new();
-                    let iter = expected_positions.iter().zip(&inputs);
-
-                    for (&expected_position, input) in iter {
-                        assert_eq!(cursor.position(), expected_position);
-
-                        match input {
-                            Input::Character(c) => {
-                                cursor.input(*c);
-                            }
-                            Input::DeleteLetter => {
-                                cursor.delete_letter();
-                            }
-                            Input::DeleteWord => {
-                                cursor.delete_word();
-                            }
-                        }
-                    }
-
-                    if let Some(&last) = expected_positions.last() {
-                        assert_eq!(cursor.position(), last);
-                    }
-                }
-            )*
-            }
-        }
-
-        test_cases! {
-            empty_input: (
-                inputs![],
-                [0]
+            space_skips_final_character: (
+                "abc",
+                inputs!["ab "],
+                correction![a b - +],
+                "ab ",
+                true,
             ),
 
-            single_character: (
-                inputs!["h"],
-                [0, 1]
+            word_skip_does_not_finish_early: (
+                "one two",
+                inputs!["  "],
+                correction![- - - _ - - - +],
+                "  ",
+                false,
             ),
 
-            multiple_characters: (
-                inputs!["hello"],
-                [0, 1, 2, 3, 4, 5]
-            ),
-
-            delete_letter_basic: (
-                inputs!["hi", delete_letter],
-                [0, 1, 2, 1]
-            ),
-
-            delete_letter_at_beginning: (
-                inputs![delete_letter, "h"],
-                [0, 0, 1]
-            ),
-
-            delete_letter_with_space: (
-                inputs!["hi ", delete_letter],
-                [0, 1, 2, 3, 2]
-            ),
-
-            delete_word_basic: (
-                inputs!["hello world", delete_word],
-                [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 6]
-            ),
-
-            delete_word_at_beginning: (
-                inputs![delete_word, "h"],
-                [0, 0, 1]
-            ),
-
-            delete_word_multiple_spaces: (
-                inputs!["hello  world", delete_word],
-                [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 7]
-            ),
-
-            complex_sequence: (
-                inputs!["hel", delete_letter, "llo wo", delete_word, "world"],
-                [0, 1, 2, 3, 2, 3, 4, 5, 6, 7, 8, 6, 7, 8, 9, 10, 11]
+            corrected_text_after_skip: (
+                "one two",
+                inputs!["on ", delete_letter, "e two"],
+                correction![o n e _ t w o],
+                "one two",
+                true,
             ),
         }
     }
