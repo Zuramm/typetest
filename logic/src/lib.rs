@@ -29,24 +29,33 @@ impl InputText {
         self.text.push(c);
     }
 
-    pub fn delete_letter(&mut self) {
-        self.text.pop();
+    pub fn delete_letter(&mut self) -> Option<char> {
+        self.text.pop()
     }
 
-    pub fn delete_word(&mut self) {
-        while let Some(c) = self.text.pop() {
-            if !c.is_whitespace() {
-                self.text.push(c);
-                break;
-            }
-        }
+    pub fn delete_word(&mut self) -> String {
+        let mut word: String = String::new();
 
         while let Some(c) = self.text.pop() {
             if c.is_whitespace() {
+                word.insert(0, c);
+            } else {
+                self.text.push(c);
+                break;
+            }
+       
+        }
+
+        while let Some(c) = self.text.pop() {
+            if !c.is_whitespace() {
+                word.insert(0, c);
+            } else {
                 self.text.push(c);
                 break;
             }
         }
+
+        word
     }
 
     pub fn text(&self) -> &str {
@@ -118,14 +127,11 @@ pub fn correct_input_words(
     let mut expected_pos = 0usize;
     // (pressed position, expected space index) for each typed whitespace
     let mut space_jumps = Vec::<(usize, usize)>::new();
-    // alignment entries added per typed character (truncated when deleting whitespace)
-    let mut typed_alignments = Vec::<usize>::new();
 
     for input in inputs {
         match input {
             Input::Character(c) => {
                 let c = *c;
-                let align_start = kinds.len();
 
                 if c.is_whitespace() {
                     let pressed = expected_pos;
@@ -198,49 +204,44 @@ pub fn correct_input_words(
                     kinds.push(InputKind::Additional);
                 }
 
-                typed_alignments.push(kinds.len() - align_start);
                 text.character(c);
             }
             Input::DeleteLetter => {
-                let removed = text.text().chars().last();
-                text.delete_letter();
+                let removed = text.delete_letter();
 
+                let mut align_remove = 1;
                 if removed.is_some_and(char::is_whitespace) {
-                    if let Some(align_count) = typed_alignments.pop() {
-                        let new_len = kinds.len().saturating_sub(align_count);
-                        kinds.truncate(new_len);
-                        positions.truncate(new_len);
-                    }
-                    if let Some((pressed, _)) = space_jumps.pop() {
+                    if let Some((pressed, space_position)) = space_jumps.pop() {
+                        align_remove += space_position.saturating_sub(pressed);
                         expected_pos = pressed;
                     }
-                } else {
-                    typed_alignments.pop();
-                    if expected_pos > 0 {
-                        expected_pos -= 1;
-                    }
+                } else if expected_pos > 0 {
+                    expected_pos -= 1;
                 }
+
+                let new_len = kinds.len().saturating_sub(align_remove);
+                kinds.truncate(new_len);
+                positions.truncate(new_len);
             }
             Input::DeleteWord => {
-                let typed_before: Vec<char> = text.text().chars().collect();
-                text.delete_word();
-                let typed_after = text.text().chars().count();
-                let removed = typed_before
-                    .into_iter()
-                    .skip(typed_after)
-                    .collect::<Vec<_>>();
-                typed_alignments.truncate(typed_alignments.len().saturating_sub(removed.len()));
+                let removed = text.delete_word();
 
-                let whitespace_removed = removed.iter().filter(|c| c.is_whitespace()).count();
-                let mut rewind_to = 0usize;
-                for _ in 0..whitespace_removed {
-                    if let Some((pressed, _)) = space_jumps.pop() {
-                        rewind_to = pressed;
+                let mut rewind_to = None;
+                for c in removed.chars().rev() {
+                    let mut align_remove = 1;
+                    if c.is_whitespace() {
+                        if let Some((pressed, space_position)) = space_jumps.pop() {
+                            align_remove += space_position.saturating_sub(pressed);
+                            rewind_to = Some(pressed);
+                        }
                     }
+                    let new_len = kinds.len().saturating_sub(align_remove);
+                    kinds.truncate(new_len);
+                    positions.truncate(new_len);
                 }
 
-                expected_pos = if whitespace_removed > 0 {
-                    rewind_to
+                expected_pos = if let Some(pressed) = rewind_to {
+                    pressed
                 } else {
                     space_jumps
                         .last()
@@ -662,7 +663,7 @@ mod tests {
             with_delete_letter: (
                 "hello",
                 inputs!["hx", delete_letter, "el"],
-                correction![h & e l - -],
+                correction![h e l - -],
                 "hel",
                 false
             ),
@@ -678,7 +679,7 @@ mod tests {
             with_delete_word: (
                 "hello world",
                 inputs!["hello wx", delete_word, "wo"],
-                correction![h e l l o _ w & w o - - -],
+                correction![h e l l o _ w o - - -],
                 "hello wo",
                 false
             ),
@@ -694,7 +695,7 @@ mod tests {
             delete_word_from_beginning: (
                 "test word",
                 inputs!["tesx", delete_word, "test"],
-                correction![t e s & t e s t - - - - -],
+                correction![t e s t - - - - -],
                 "test",
                 false
             ),
@@ -718,7 +719,7 @@ mod tests {
             skip_word_with_delete_word: (
                 "one two three",
                 inputs!["on twp", delete_word, "two three"],
-                correction![o n - _ t w & t w o _ t h r e e],
+                correction![o n - _ t w o _ t h r e e],
                 "on two three",
                 true,
             ),
@@ -745,6 +746,54 @@ mod tests {
                 correction![o n e _ t w o],
                 "one two",
                 true,
+            ),
+
+            delete_correct_space: (
+                "hello world",
+                inputs!["hello ", delete_letter],
+                correction![h e l l o - - - - - -],
+                "hello",
+                false,
+            ),
+
+            delete_wrong_whitespace: (
+                "one\ttwo",
+                inputs!["on ", delete_letter],
+                correction![o n - - - - -],
+                "on",
+                false,
+            ),
+
+            delete_additional_space_after_skip: (
+                "abc",
+                inputs!["ab ", delete_letter],
+                correction![a b - -],
+                "ab",
+                false,
+            ),
+
+            delete_past_end_space: (
+                "abc",
+                inputs!["ab ", delete_letter, "c"],
+                correction![a b - c],
+                "abc",
+                true,
+            ),
+
+            delete_leading_skip_space: (
+                "one two",
+                inputs![" ", delete_letter],
+                correction![- - - - - - -],
+                "",
+                false,
+            ),
+
+            delete_word_past_end_space: (
+                "abc",
+                inputs!["ab ", delete_word],
+                correction![a -],
+                "",
+                false,
             ),
         }
     }

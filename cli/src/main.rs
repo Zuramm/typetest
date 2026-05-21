@@ -15,7 +15,7 @@ fn read_pipe() -> String {
 
     let mut line = String::new();
 
-    // Could also `match` on the `Result` if you wanted to handle `Err`
+// Could also `match` on the `Result` if you wanted to handle `Err`
     while let Ok(n_bytes) = stdin.read_to_string(&mut line) {
         if n_bytes == 0 {
             break;
@@ -72,18 +72,18 @@ fn run_test(test: &str) -> io::Result<TestResult> {
     let interrupt_error = io::Error::new(io::ErrorKind::Interrupted, "canceled");
 
     loop {
-        let mut result_changed = false;
+let mut result_changed = false;
         match term.read_key()? {
             console::Key::Escape | console::Key::CtrlC => {
                 return Err(interrupt_error);
             }
             console::Key::Backspace => {
                 result.delete_letter();
-                result_changed = true;
+result_changed = true;
             }
             console::Key::Char(c) => {
                 result.character(c);
-                result_changed = true;
+result_changed = true;
             }
             _ => {}
         }
@@ -106,8 +106,8 @@ fn run_test(test: &str) -> io::Result<TestResult> {
             }
             cursor = typed.len();
             if is_done {
-                break;
-            }
+            break;
+}
         }
     }
 
@@ -122,10 +122,12 @@ struct Args {
     /// Only proceed to the next test if the words per minute are at least the provided amount.
     #[arg(short = 'w', long)]
     min_wpm: Option<f64>,
+
     /// Only proceed to the next test if the accuracy is at least the provided amount.
     /// Values go from 0 to 100.
     #[arg(short = 'a', long)]
     min_accuracy: Option<f64>,
+
     /// Only proceed to the next test if the consistency is at least the provided amount.
     /// Values go from 0 to 100.
     #[arg(short = 'c', long)]
