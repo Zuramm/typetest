@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use itertools::Itertools;
 use logic::{
-    consistency_by_second, correct_input_naive, correct_input_words, generator, output_text,
+    consistency_by_second, correct_input_naive, generator, output_text,
     wpm_from_timestamps, Input, InputErrorCounts, InputKind,
 };
 
@@ -57,40 +57,49 @@ impl TestResult {
     }
 }
 
+const SAVE_CURSOR: &str = "\x1b7";
+const RESTORE_CURSOR: &str = "\x1b8";
+const CLEAR_TO_EOL: &str = "\x1b[K";
+
 fn run_test(test: &str) -> io::Result<TestResult> {
     let test_style = Style::new().magenta();
     let correct_style = Style::new();
     let incorrect_style = Style::new().red().underlined();
 
     let mut term = Term::stdout();
+    write!(term, "{SAVE_CURSOR}")?;
     write!(term, "{}", test_style.apply_to(test))?;
-    term.move_cursor_left(test.len())?;
+    write!(term, "{RESTORE_CURSOR}")?;
+    write!(term, "{SAVE_CURSOR}")?;
 
-    let mut cursor = 0;
     let mut result = TestResult::default();
 
     let interrupt_error = io::Error::new(io::ErrorKind::Interrupted, "canceled");
 
     loop {
-let mut result_changed = false;
+        let mut result_changed = false;
         match term.read_key()? {
             console::Key::Escape | console::Key::CtrlC => {
                 return Err(interrupt_error);
             }
             console::Key::Backspace => {
                 result.delete_letter();
-result_changed = true;
+                result_changed = true;
             }
             console::Key::Char(c) => {
                 result.character(c);
-result_changed = true;
+                result_changed = true;
             }
             _ => {}
         }
         if result_changed {
             let (positions, corrections, typed, is_done) =
-                correct_input_words(test, &result.inputs);
-            term.move_cursor_left(cursor)?;
+                correct_input_naive(test, &result.inputs);
+            write!(term, "{RESTORE_CURSOR}")?;
+            write!(term, "{SAVE_CURSOR}")?;
+            write!(term, "{}", test_style.apply_to(test))?;
+            write!(term, "{RESTORE_CURSOR}")?;
+            write!(term, "{SAVE_CURSOR}")?;
             for (kind, text) in output_text(&positions, &corrections, &typed) {
                 let style = match kind {
                     InputKind::Correct => &correct_style,
@@ -100,14 +109,12 @@ result_changed = true;
                 };
                 write!(term, "{}", style.apply_to(text))?;
             }
-            if typed.len() < cursor {
-                write!(term, "{}", test_style.apply_to(&test[typed.len()..cursor]))?;
-                term.move_cursor_left(cursor - typed.len())?;
+            if typed.len() > test.len() {
+                write!(term, "{CLEAR_TO_EOL}")?;
             }
-            cursor = typed.len();
             if is_done {
-            break;
-}
+                break;
+            }
         }
     }
 
