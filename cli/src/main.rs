@@ -1,9 +1,11 @@
 use std::io::{self, Read, Write};
+use std::process;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use itertools::Itertools;
+use thiserror::Error;
 use logic::{
     consistency_by_second, correct_input_naive, generator, output_text,
     wpm_from_timestamps, Input, InputErrorCounts, InputKind,
@@ -61,7 +63,45 @@ const SAVE_CURSOR: &str = "\x1b7";
 const RESTORE_CURSOR: &str = "\x1b8";
 const CLEAR_TO_EOL: &str = "\x1b[K";
 
-fn run_test(test: &str) -> io::Result<TestResult> {
+#[derive(Debug, Error)]
+enum CliError {
+    #[error("no input — pipe text into typetest on stdin")]
+    EmptyInput,
+
+    #[error("no words in input — provide at least two non-empty lines")]
+    NoWords,
+
+    #[error("test canceled")]
+    Canceled,
+
+    #[error("wpm too low: {actual:.1} (need at least {required:.1})")]
+    WpmTooLow { actual: f64, required: f64 },
+
+    #[error("accuracy too low: {actual:.1}% (need at least {required:.1}%)")]
+    AccuracyTooLow { actual: f64, required: f64 },
+
+    #[error("consistency too low: {actual:.1}% (need at least {required:.1}%)")]
+    ConsistencyTooLow { actual: f64, required: f64 },
+
+    #[error("terminal error: {0}")]
+    Io(#[from] io::Error),
+}
+
+impl CliError {
+    fn exit_code(&self) -> i32 {
+        match self {
+            CliError::EmptyInput => 2,
+            CliError::NoWords => 2,
+            CliError::Canceled => 130,
+            CliError::WpmTooLow { .. } => 10,
+            CliError::AccuracyTooLow { .. } => 11,
+            CliError::ConsistencyTooLow { .. } => 12,
+            CliError::Io(_) => 1,
+        }
+    }
+}
+
+fn run_test(test: &str) -> Result<TestResult, CliError> {
     let test_style = Style::new().magenta();
     let correct_style = Style::new();
     let incorrect_style = Style::new().red().underlined();
@@ -74,13 +114,11 @@ fn run_test(test: &str) -> io::Result<TestResult> {
 
     let mut result = TestResult::default();
 
-    let interrupt_error = io::Error::new(io::ErrorKind::Interrupted, "canceled");
-
     loop {
         let mut result_changed = false;
         match term.read_key()? {
             console::Key::Escape | console::Key::CtrlC => {
-                return Err(interrupt_error);
+                return Err(CliError::Canceled);
             }
             console::Key::Backspace => {
                 result.delete_letter();
@@ -157,7 +195,15 @@ enum GeneratorArgs {
     },
 }
 
-fn main() -> io::Result<()> {
+fn main() {
+    if let Err(err) = run() {
+        let style = Style::new().red().bold();
+        eprintln!("{}", style.apply_to(format!("error: {err}")));
+        process::exit(err.exit_code());
+    }
+}
+
+fn run() -> Result<(), CliError> {
     let cli = Args::parse();
 
     let mut rng = rand::rng();
@@ -170,10 +216,7 @@ fn main() -> io::Result<()> {
     match cli.generate {
         None => {
             if input.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Input stream is empty",
-                ));
+                return Err(CliError::EmptyInput);
             }
 
             let mut all_results = Vec::<(TestResult, String)>::new();
@@ -193,10 +236,7 @@ fn main() -> io::Result<()> {
                 .collect_vec();
 
             if set.len() <= 1 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Input stream doesn't contain words",
-                ));
+                return Err(CliError::NoWords);
             }
 
             let mut all_results = Vec::<(TestResult, String)>::new();
@@ -222,10 +262,7 @@ fn main() -> io::Result<()> {
                 .collect_vec();
 
             if set.len() <= 1 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Input stream doesn't contain words",
-                ));
+                return Err(CliError::NoWords);
             }
 
             let mut all_results = Vec::<(TestResult, String)>::new();
@@ -255,17 +292,34 @@ fn run_test_with_requirement(
     min_accuracy: f64,
     min_consistency: f64,
     all_results: &mut Vec<(TestResult, String)>,
-) -> Result<(), io::Error> {
-    let mut result = run_test(test)?;
+) -> Result<(), CliError> {
+    let result = run_test(test)?;
     print_result(&result, test);
-    while result.wpm() < min_wpm
-        || result.accuracy(test) < min_accuracy / 100.0
-        || result.consistency() < min_consistency / 100.0
-    {
-        all_results.push((result, test.to_string()));
-        result = run_test(test)?;
-        print_result(&result, test);
+
+    let wpm = result.wpm();
+    if wpm < min_wpm {
+        return Err(CliError::WpmTooLow {
+            actual: wpm,
+            required: min_wpm,
+        });
     }
+
+    let accuracy = result.accuracy(test) * 100.0;
+    if accuracy < min_accuracy {
+        return Err(CliError::AccuracyTooLow {
+            actual: accuracy,
+            required: min_accuracy,
+        });
+    }
+
+    let consistency = kogasa(result.consistency());
+    if consistency < min_consistency {
+        return Err(CliError::ConsistencyTooLow {
+            actual: consistency,
+            required: min_consistency,
+        });
+    }
+
     all_results.push((result, test.to_string()));
     Ok(())
 }
@@ -304,8 +358,8 @@ fn print_final_result(all_results: Vec<(TestResult, String)>) {
 }
 
 fn print_result(result: &TestResult, expected: &str) {
-    println!("wpm: {:.2}", result.wpm());
-    println!("accuracy: {:.2}%", result.accuracy(expected) * 100.0);
-    println!("consistency: {:.2}%", kogasa(result.consistency()));
-    println!();
+    eprintln!("wpm: {:.2}", result.wpm());
+    eprintln!("accuracy: {:.2}%", result.accuracy(expected) * 100.0);
+    eprintln!("consistency: {:.2}%", kogasa(result.consistency()));
+    eprintln!();
 }
