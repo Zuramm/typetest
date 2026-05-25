@@ -164,17 +164,15 @@ fn run_test(test: &str) -> Result<TestResult, CliError> {
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    /// Only proceed to the next test if the words per minute are at least the provided amount.
+    /// Exit with an error if words per minute are below this value.
     #[arg(short = 'w', long)]
     min_wpm: Option<f64>,
 
-    /// Only proceed to the next test if the accuracy is at least the provided amount.
-    /// Values go from 0 to 100.
+    /// Exit with an error if accuracy is below this value (0–100).
     #[arg(short = 'a', long)]
     min_accuracy: Option<f64>,
 
-    /// Only proceed to the next test if the consistency is at least the provided amount.
-    /// Values go from 0 to 100.
+    /// Exit with an error if consistency is below this value (0–100).
     #[arg(short = 'c', long)]
     min_consistency: Option<f64>,
 
@@ -186,12 +184,6 @@ struct Args {
 enum GeneratorArgs {
     Random {
         words: usize,
-    },
-    Permutation {
-        #[arg(short, long)]
-        combination: usize,
-        #[arg(short, long)]
-        repetition: usize,
     },
 }
 
@@ -213,21 +205,12 @@ fn run() -> Result<(), CliError> {
     let min_accuracy = cli.min_accuracy.unwrap_or(0.);
     let min_consistency = cli.min_consistency.unwrap_or(0.);
 
-    match cli.generate {
+    let test = match cli.generate {
         None => {
             if input.is_empty() {
                 return Err(CliError::EmptyInput);
             }
-
-            let mut all_results = Vec::<(TestResult, String)>::new();
-            run_test_with_requirement(
-                &input,
-                min_wpm,
-                min_accuracy,
-                min_consistency,
-                &mut all_results,
-            )?;
-            print_final_result(all_results);
+            input
         }
         Some(GeneratorArgs::Random { words }) => {
             let set = input
@@ -239,49 +222,11 @@ fn run() -> Result<(), CliError> {
                 return Err(CliError::NoWords);
             }
 
-            let mut all_results = Vec::<(TestResult, String)>::new();
-            let test = generator::random(&mut rng, &set, words);
-
-            run_test_with_requirement(
-                &test,
-                min_wpm,
-                min_accuracy,
-                min_consistency,
-                &mut all_results,
-            )?;
-
-            print_final_result(all_results);
+            generator::random(&mut rng, &set, words)
         }
-        Some(GeneratorArgs::Permutation {
-            combination,
-            repetition,
-        }) => {
-            let set = input
-                .split('\n')
-                .filter(|line| !line.is_empty())
-                .collect_vec();
+    };
 
-            if set.len() <= 1 {
-                return Err(CliError::NoWords);
-            }
-
-            let mut all_results = Vec::<(TestResult, String)>::new();
-            let permutations = generator::permutate(&mut rng, set.clone(), combination, repetition);
-            let len = permutations.len();
-            for (i, test) in permutations.iter().enumerate() {
-                println!("{} / {}", i + 1, len);
-                run_test_with_requirement(
-                    test,
-                    min_wpm,
-                    min_accuracy,
-                    min_consistency,
-                    &mut all_results,
-                )?;
-            }
-
-            print_final_result(all_results);
-        }
-    }
+    run_test_with_requirement(&test, min_wpm, min_accuracy, min_consistency)?;
 
     Ok(())
 }
@@ -291,7 +236,6 @@ fn run_test_with_requirement(
     min_wpm: f64,
     min_accuracy: f64,
     min_consistency: f64,
-    all_results: &mut Vec<(TestResult, String)>,
 ) -> Result<(), CliError> {
     let result = run_test(test)?;
     print_result(&result, test);
@@ -320,41 +264,11 @@ fn run_test_with_requirement(
         });
     }
 
-    all_results.push((result, test.to_string()));
     Ok(())
 }
 
 fn kogasa(value: f64) -> f64 {
     100.0 * (1.0 - (value + value.powi(3) / 3.0 + value.powi(5) / 5.0).tanh())
-}
-
-fn print_final_result(all_results: Vec<(TestResult, String)>) {
-    println!("total tests: {}", all_results.len());
-    println!(
-        "average wpm: {:.2}",
-        all_results
-            .iter()
-            .map(|(result, _)| result.wpm())
-            .sum::<f64>()
-            / all_results.len() as f64
-    );
-    println!(
-        "average accuracy: {:.2}%",
-        all_results
-            .iter()
-            .map(|(result, test)| result.accuracy(test))
-            .sum::<f64>()
-            * 100.0
-            / all_results.len() as f64
-    );
-    println!(
-        "average consistency: {:.2}%",
-        all_results
-            .iter()
-            .map(|(result, _)| kogasa(result.consistency()))
-            .sum::<f64>()
-            / all_results.len() as f64
-    );
 }
 
 fn print_result(result: &TestResult, expected: &str) {
