@@ -26,7 +26,6 @@ fn read_pipe() -> String {
 
 const SAVE_CURSOR: &str = "\x1b7";
 const RESTORE_CURSOR: &str = "\x1b8";
-const CLEAR_TO_EOL: &str = "\x1b[K";
 
 #[derive(Debug, Error)]
 enum CliError {
@@ -132,9 +131,6 @@ fn run_test(runner: &mut TestRunner) -> Result<(), CliError> {
                     InputKind::Missed => &test_style,
                 };
                 write!(term, "{}", style.apply_to(text))?;
-            }
-            if typed.len() > test.len() {
-                write!(term, "{CLEAR_TO_EOL}")?;
             }
             if runner.is_done() {
                 break;
