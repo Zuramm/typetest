@@ -1,3 +1,4 @@
+pub mod display;
 pub mod model;
 pub mod msg;
 pub mod update;

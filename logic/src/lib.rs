@@ -4,6 +4,7 @@ mod input_text;
 mod metrics;
 mod runner;
 mod text;
+mod wrap;
 
 #[cfg(test)]
 mod test_macros;
@@ -20,4 +21,5 @@ pub use runner::{
     require_word_list, word_lines, RequirementError, TestMetrics, TestRequirements, TestRunner,
     WordListError,
 };
-pub use text::{grapheme_count, normalize, slice_from_grapheme};
+pub use text::{grapheme_count, graphemes, normalize, slice_from_grapheme};
+pub use wrap::{cursor_cell, wrap_line_ranges, wrap_line_starts, wrap_line_starts_for_text};
