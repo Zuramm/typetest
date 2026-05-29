@@ -193,8 +193,8 @@ pub fn correct_input_words(
                         align_remove += space_position.saturating_sub(pressed);
                         expected_pos = pressed;
                     }
-                } else if expected_pos > 0 {
-                    expected_pos -= 1;
+                } else {
+                    expected_pos = expected_pos.saturating_sub(1);
                 }
 
                 let new_len = kinds.len().saturating_sub(align_remove);

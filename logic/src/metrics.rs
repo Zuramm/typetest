@@ -93,6 +93,10 @@ pub(crate) fn keypresses_each_second(timestamps: &[Instant]) -> Vec<usize> {
     }
 }
 
+pub fn consistency_score(raw: f64) -> f64 {
+    100.0 * (1.0 - (raw + raw.powi(3) / 3.0 + raw.powi(5) / 5.0).tanh())
+}
+
 pub fn consistency_by_second(timestamps: &[Instant]) -> f64 {
     let history = keypresses_each_second(timestamps);
     let mean = (history.iter().sum::<usize>() as f64) / (history.len() as f64);

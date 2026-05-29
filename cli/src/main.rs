@@ -1,23 +1,20 @@
 use std::io::{self, Read, Write};
 use std::process;
-use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use console::{Style, Term};
-use itertools::Itertools;
-use thiserror::Error;
 use logic::{
-    consistency_by_second, correct_input_naive, generator, output_text,
-    wpm_from_timestamps, Input, InputErrorCounts, InputKind,
+    correct_input_naive, generator, output_text, InputKind, RequirementError, TestRequirements,
+    TestRunner, WordListError,
 };
+use thiserror::Error;
 
 fn read_pipe() -> String {
     let stdin = io::stdin();
-    let mut stdin = stdin.lock(); // locking is optional
+    let mut stdin = stdin.lock();
 
     let mut line = String::new();
 
-// Could also `match` on the `Result` if you wanted to handle `Err`
     while let Ok(n_bytes) = stdin.read_to_string(&mut line) {
         if n_bytes == 0 {
             break;
@@ -25,38 +22,6 @@ fn read_pipe() -> String {
     }
 
     line
-}
-
-#[derive(Default)]
-struct TestResult {
-    timestamps: Vec<Instant>,
-    inputs: Vec<Input>,
-}
-
-impl TestResult {
-    fn character(&mut self, c: char) {
-        self.timestamps.push(Instant::now());
-        self.inputs.push(Input::Character(c));
-    }
-
-    fn delete_letter(&mut self) {
-        self.timestamps.push(Instant::now());
-        self.inputs.push(Input::DeleteLetter);
-    }
-
-    fn wpm(&self) -> f64 {
-        wpm_from_timestamps(&self.timestamps)
-    }
-
-    fn accuracy(&self, expected: &str) -> f64 {
-        let (_, kinds, _, _) = correct_input_naive(expected, &self.inputs);
-        let counts = InputErrorCounts::from(kinds.as_slice());
-        counts.accuracy()
-    }
-
-    fn consistency(&self) -> f64 {
-        consistency_by_second(&self.timestamps)
-    }
 }
 
 const SAVE_CURSOR: &str = "\x1b7";
@@ -87,6 +52,28 @@ enum CliError {
     Io(#[from] io::Error),
 }
 
+impl From<RequirementError> for CliError {
+    fn from(err: RequirementError) -> Self {
+        match err {
+            RequirementError::WpmTooLow { actual, required } => {
+                CliError::WpmTooLow { actual, required }
+            }
+            RequirementError::AccuracyTooLow { actual, required } => {
+                CliError::AccuracyTooLow { actual, required }
+            }
+            RequirementError::ConsistencyTooLow { actual, required } => {
+                CliError::ConsistencyTooLow { actual, required }
+            }
+        }
+    }
+}
+
+impl From<WordListError> for CliError {
+    fn from(_: WordListError) -> Self {
+        CliError::NoWords
+    }
+}
+
 impl CliError {
     fn exit_code(&self) -> i32 {
         match self {
@@ -101,18 +88,17 @@ impl CliError {
     }
 }
 
-fn run_test(test: &str) -> Result<TestResult, CliError> {
+fn run_test(runner: &mut TestRunner) -> Result<(), CliError> {
+    let test = runner.expected().to_owned();
     let test_style = Style::new().magenta();
     let correct_style = Style::new();
     let incorrect_style = Style::new().red().underlined();
 
     let mut term = Term::stdout();
     write!(term, "{SAVE_CURSOR}")?;
-    write!(term, "{}", test_style.apply_to(test))?;
+    write!(term, "{}", test_style.apply_to(&test))?;
     write!(term, "{RESTORE_CURSOR}")?;
     write!(term, "{SAVE_CURSOR}")?;
-
-    let mut result = TestResult::default();
 
     loop {
         let mut result_changed = false;
@@ -121,21 +107,21 @@ fn run_test(test: &str) -> Result<TestResult, CliError> {
                 return Err(CliError::Canceled);
             }
             console::Key::Backspace => {
-                result.delete_letter();
+                runner.delete_letter();
                 result_changed = true;
             }
             console::Key::Char(c) => {
-                result.character(c);
+                runner.character(c);
                 result_changed = true;
             }
             _ => {}
         }
         if result_changed {
-            let (positions, corrections, typed, is_done) =
-                correct_input_naive(test, &result.inputs);
+            let (positions, corrections, typed, _) =
+                correct_input_naive(&test, runner.inputs());
             write!(term, "{RESTORE_CURSOR}")?;
             write!(term, "{SAVE_CURSOR}")?;
-            write!(term, "{}", test_style.apply_to(test))?;
+            write!(term, "{}", test_style.apply_to(&test))?;
             write!(term, "{RESTORE_CURSOR}")?;
             write!(term, "{SAVE_CURSOR}")?;
             for (kind, text) in output_text(&positions, &corrections, &typed) {
@@ -150,7 +136,7 @@ fn run_test(test: &str) -> Result<TestResult, CliError> {
             if typed.len() > test.len() {
                 write!(term, "{CLEAR_TO_EOL}")?;
             }
-            if is_done {
+            if runner.is_done() {
                 break;
             }
         }
@@ -158,7 +144,7 @@ fn run_test(test: &str) -> Result<TestResult, CliError> {
 
     write!(term, "\n\n")?;
 
-    Ok(result)
+    Ok(())
 }
 
 #[derive(Parser, Debug)]
@@ -182,9 +168,7 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum GeneratorArgs {
-    Random {
-        words: usize,
-    },
+    Random { words: usize },
 }
 
 fn main() {
@@ -201,9 +185,11 @@ fn run() -> Result<(), CliError> {
     let mut rng = rand::rng();
     let input = read_pipe();
 
-    let min_wpm = cli.min_wpm.unwrap_or(0.);
-    let min_accuracy = cli.min_accuracy.unwrap_or(0.);
-    let min_consistency = cli.min_consistency.unwrap_or(0.);
+    let requirements = TestRequirements {
+        min_wpm: cli.min_wpm.unwrap_or(0.),
+        min_accuracy: cli.min_accuracy.unwrap_or(0.),
+        min_consistency: cli.min_consistency.unwrap_or(0.),
+    };
 
     let test = match cli.generate {
         None => {
@@ -213,67 +199,31 @@ fn run() -> Result<(), CliError> {
             input
         }
         Some(GeneratorArgs::Random { words }) => {
-            let set = input
-                .split('\n')
-                .filter(|line| !line.is_empty())
-                .collect_vec();
-
-            if set.len() <= 1 {
-                return Err(CliError::NoWords);
-            }
-
+            let set = logic::word_lines(&input);
+            logic::require_word_list(&set)?;
             generator::random(&mut rng, &set, words)
         }
     };
 
-    run_test_with_requirement(&test, min_wpm, min_accuracy, min_consistency)?;
+    run_test_with_requirement(&test, &requirements)?;
 
     Ok(())
 }
 
-fn run_test_with_requirement(
-    test: &str,
-    min_wpm: f64,
-    min_accuracy: f64,
-    min_consistency: f64,
-) -> Result<(), CliError> {
-    let result = run_test(test)?;
-    print_result(&result, test);
+fn run_test_with_requirement(test: &str, requirements: &TestRequirements) -> Result<(), CliError> {
+    let mut runner = TestRunner::new(test);
+    run_test(&mut runner)?;
 
-    let wpm = result.wpm();
-    if wpm < min_wpm {
-        return Err(CliError::WpmTooLow {
-            actual: wpm,
-            required: min_wpm,
-        });
-    }
-
-    let accuracy = result.accuracy(test) * 100.0;
-    if accuracy < min_accuracy {
-        return Err(CliError::AccuracyTooLow {
-            actual: accuracy,
-            required: min_accuracy,
-        });
-    }
-
-    let consistency = kogasa(result.consistency());
-    if consistency < min_consistency {
-        return Err(CliError::ConsistencyTooLow {
-            actual: consistency,
-            required: min_consistency,
-        });
-    }
+    let metrics = runner.metrics();
+    print_result(&metrics);
+    metrics.check(requirements)?;
 
     Ok(())
 }
 
-fn kogasa(value: f64) -> f64 {
-    100.0 * (1.0 - (value + value.powi(3) / 3.0 + value.powi(5) / 5.0).tanh())
-}
-
-fn print_result(result: &TestResult, expected: &str) {
-    eprintln!("wpm: {:.2}", result.wpm());
-    eprintln!("accuracy: {:.2}%", result.accuracy(expected) * 100.0);
-    eprintln!("consistency: {:.2}%", kogasa(result.consistency()));
+fn print_result(metrics: &logic::TestMetrics) {
+    eprintln!("wpm: {:.2}", metrics.wpm);
+    eprintln!("accuracy: {:.2}%", metrics.accuracy * 100.0);
+    eprintln!("consistency: {:.2}%", metrics.consistency);
     eprintln!();
 }

@@ -1,6 +1,7 @@
 mod correction;
 mod input;
 mod metrics;
+mod runner;
 
 #[cfg(test)]
 mod test_macros;
@@ -10,6 +11,10 @@ pub mod generator;
 pub use correction::{correct_input_naive, correct_input_words, output_text};
 pub use input::{Input, InputKind};
 pub use metrics::{
-    consistency_by_second, cpm, cpm_from_timestamps, test_duration, wpm, wpm_from_cpm,
-    wpm_from_timestamps, InputErrorCounts,
+    consistency_by_second, consistency_score, cpm, cpm_from_timestamps, test_duration, wpm,
+    wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,
+};
+pub use runner::{
+    require_word_list, word_lines, RequirementError, TestMetrics, TestRequirements, TestRunner,
+    WordListError,
 };
