@@ -5,6 +5,7 @@ use crate::input::Input;
 use crate::metrics::{
     consistency_by_second, consistency_score, wpm_from_timestamps, InputErrorCounts,
 };
+use crate::text::normalize;
 
 pub struct TestRunner {
     expected: String,
@@ -15,7 +16,7 @@ pub struct TestRunner {
 impl TestRunner {
     pub fn new(expected: impl Into<String>) -> Self {
         Self {
-            expected: expected.into(),
+            expected: normalize(&expected.into()),
             timestamps: Vec::new(),
             inputs: Vec::new(),
         }

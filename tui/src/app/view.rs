@@ -1,4 +1,4 @@
-use logic::{correct_input_naive, output_text, Input, InputKind};
+use logic::{correct_input_naive, grapheme_count, output_text, slice_from_grapheme, Input, InputKind};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -27,9 +27,9 @@ fn test_spans(test: &str, inputs: &[Input]) -> Vec<Span<'static>> {
         .map(|(kind, text)| Span::styled(text.to_owned(), style_for_kind(kind)))
         .collect();
 
-    if typed.len() < test.len() {
+    if grapheme_count(&typed) < grapheme_count(test) {
         spans.push(Span::styled(
-            test[typed.len()..].to_owned(),
+            slice_from_grapheme(test, grapheme_count(&typed)).to_owned(),
             style_for_kind(InputKind::Missed),
         ));
     }

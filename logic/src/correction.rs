@@ -1,53 +1,51 @@
 use itertools::Itertools;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::input::{Input, InputKind};
+use crate::input_text::{GraphemeCommit, InputText};
+use crate::text::{grapheme_count, graphemes, is_whitespace_grapheme, normalize};
 
-#[derive(Default)]
-struct InputText {
-    text: String,
+fn expected_graphemes(expected: &str) -> (String, Vec<String>) {
+    let expected = normalize(expected);
+    let graphemes = expected
+        .graphemes(true)
+        .map(str::to_string)
+        .collect_vec();
+    (expected, graphemes)
 }
 
-impl InputText {
-    fn character(&mut self, c: char) {
-        self.text.push(c);
-    }
-
-    fn delete_letter(&mut self) -> Option<char> {
-        self.text.pop()
-    }
-
-    fn delete_word(&mut self) -> String {
-        let mut word: String = String::new();
-
-        while let Some(c) = self.text.pop() {
-            if c.is_whitespace() {
-                word.insert(0, c);
-            } else {
-                self.text.push(c);
-                break;
-            }
-        }
-
-        while let Some(c) = self.text.pop() {
-            if !c.is_whitespace() {
-                word.insert(0, c);
-            } else {
-                self.text.push(c);
-                break;
-            }
-        }
-
-        word
-    }
-
-    fn cursor(&self) -> usize {
-        self.text.len()
+fn compare_grapheme(expected: Option<&str>, typed: &str) -> InputKind {
+    match expected {
+        Some(exp) if exp == typed => InputKind::Correct,
+        Some(_) => InputKind::Incorrect,
+        None => InputKind::Additional,
     }
 }
 
-impl From<InputText> for String {
-    fn from(value: InputText) -> Self {
-        value.text
+fn push_correction(
+    positions: &mut Vec<usize>,
+    kinds: &mut Vec<InputKind>,
+    index: usize,
+    commit: &GraphemeCommit,
+    expected: &[String],
+) {
+    let kind = compare_grapheme(expected.get(index).map(String::as_str), commit.grapheme());
+    match commit {
+        GraphemeCommit::Added { .. } => {
+            positions.push(index);
+            kinds.push(kind);
+        }
+        GraphemeCommit::Updated { .. } => {
+            if let Some(last) = kinds.last_mut() {
+                *last = kind;
+            } else {
+                positions.push(index);
+                kinds.push(kind);
+            }
+            if let Some(last_pos) = positions.last_mut() {
+                *last_pos = index;
+            }
+        }
     }
 }
 
@@ -56,24 +54,21 @@ pub fn correct_input_naive(
     inputs: &[Input],
 ) -> (Vec<usize>, Vec<InputKind>, String, bool) {
     let mut text = InputText::default();
-    let chars = expected.chars().collect_vec();
+    let (_expected, expected_graphemes) = expected_graphemes(expected);
     let mut positions = Vec::<usize>::new();
     let mut kinds = Vec::<InputKind>::new();
 
     for input in inputs {
         match input {
             Input::Character(c) => {
-                positions.push(text.cursor());
-                if let Some(expected_c) = chars.get(text.cursor()) {
-                    if expected_c == c {
-                        kinds.push(InputKind::Correct);
-                    } else {
-                        kinds.push(InputKind::Incorrect);
-                    }
-                } else {
-                    kinds.push(InputKind::Additional);
-                }
-                text.character(*c);
+                let commit = text.append(*c);
+                push_correction(
+                    &mut positions,
+                    &mut kinds,
+                    commit.index(),
+                    &commit,
+                    &expected_graphemes,
+                );
             }
             Input::DeleteLetter => {
                 text.delete_letter();
@@ -84,14 +79,19 @@ pub fn correct_input_naive(
         }
     }
 
-    let position = text.cursor();
+    let position = text.grapheme_count();
 
-    for p in position..expected.len() {
+    for p in position..expected_graphemes.len() {
         positions.push(p);
         kinds.push(InputKind::Missed);
     }
 
-    (positions, kinds, text.into(), position == expected.len())
+    (
+        positions,
+        kinds,
+        text.into_text(),
+        position == expected_graphemes.len(),
+    )
 }
 
 pub fn correct_input_words(
@@ -99,11 +99,10 @@ pub fn correct_input_words(
     inputs: &[Input],
 ) -> (Vec<usize>, Vec<InputKind>, String, bool) {
     let mut text = InputText::default();
-    let chars = expected.chars().collect_vec();
+    let (expected, expected_graphemes) = expected_graphemes(expected);
     let mut positions = Vec::<usize>::new();
     let mut kinds = Vec::<InputKind>::new();
     let mut expected_pos = 0usize;
-    // (pressed position, expected space index) for each typed whitespace
     let mut space_jumps = Vec::<(usize, usize)>::new();
 
     for input in inputs {
@@ -114,34 +113,34 @@ pub fn correct_input_words(
                 if c.is_whitespace() {
                     let pressed = expected_pos;
 
-                    if let Some(&expected_c) = chars.get(expected_pos) {
-                        if expected_c == c {
+                    if let Some(expected_g) = expected_graphemes.get(expected_pos) {
+                        let typed_space = c.to_string();
+                        if expected_g == &typed_space {
                             positions.push(expected_pos);
                             kinds.push(InputKind::Correct);
                             space_jumps.push((pressed, pressed));
                             expected_pos += 1;
-                        } else if !expected_c.is_whitespace() {
-                            while chars
+                        } else if !is_whitespace_grapheme(expected_g) {
+                            while expected_graphemes
                                 .get(expected_pos)
-                                .is_some_and(|c1| !c1.is_whitespace())
+                                .is_some_and(|g| !is_whitespace_grapheme(g))
                             {
                                 positions.push(expected_pos);
                                 kinds.push(InputKind::Missed);
                                 expected_pos += 1;
                             }
 
-                            while chars
-                                .get(expected_pos)
-                                .is_some_and(|c1| c1.is_whitespace() && *c1 != c)
-                            {
+                            while expected_graphemes.get(expected_pos).is_some_and(|g| {
+                                is_whitespace_grapheme(g) && g != &typed_space
+                            }) {
                                 positions.push(expected_pos);
                                 kinds.push(InputKind::Missed);
                                 expected_pos += 1;
                             }
 
                             let space_position = expected_pos;
-                            if let Some(&found_c) = chars.get(expected_pos) {
-                                if found_c == c {
+                            if let Some(found_g) = expected_graphemes.get(expected_pos) {
+                                if found_g == &typed_space {
                                     positions.push(expected_pos);
                                     kinds.push(InputKind::Correct);
                                     expected_pos += 1;
@@ -167,28 +166,40 @@ pub fn correct_input_words(
                         kinds.push(InputKind::Additional);
                         space_jumps.push((pressed, pressed));
                     }
-                } else if let Some(&expected_c) = chars.get(expected_pos) {
-                    if expected_c == c {
-                        positions.push(expected_pos);
-                        kinds.push(InputKind::Correct);
-                        expected_pos += 1;
-                    } else {
-                        positions.push(expected_pos);
-                        kinds.push(InputKind::Incorrect);
-                        expected_pos += 1;
-                    }
-                } else {
-                    positions.push(expected_pos);
-                    kinds.push(InputKind::Additional);
-                }
 
-                text.character(c);
+                    text.append(c);
+                } else {
+                    let commit = text.append(c);
+                    if commit.is_added() {
+                        push_correction(
+                            &mut positions,
+                            &mut kinds,
+                            expected_pos,
+                            &commit,
+                            &expected_graphemes,
+                        );
+                        if expected_graphemes.get(expected_pos).is_some() {
+                            expected_pos += 1;
+                        }
+                    } else {
+                        push_correction(
+                            &mut positions,
+                            &mut kinds,
+                            commit.index(),
+                            &commit,
+                            &expected_graphemes,
+                        );
+                    }
+                }
             }
             Input::DeleteLetter => {
                 let removed = text.delete_letter();
 
                 let mut align_remove = 1;
-                if removed.is_some_and(char::is_whitespace) {
+                if removed
+                    .as_deref()
+                    .is_some_and(is_whitespace_grapheme)
+                {
                     if let Some((pressed, space_position)) = space_jumps.pop() {
                         align_remove += space_position.saturating_sub(pressed);
                         expected_pos = pressed;
@@ -205,9 +216,9 @@ pub fn correct_input_words(
                 let removed = text.delete_word();
 
                 let mut rewind_to = None;
-                for c in removed.chars().rev() {
+                for g in removed.iter().rev() {
                     let mut align_remove = 1;
-                    if c.is_whitespace() {
+                    if is_whitespace_grapheme(g) {
                         if let Some((pressed, space_position)) = space_jumps.pop() {
                             align_remove += space_position.saturating_sub(pressed);
                             rewind_to = Some(pressed);
@@ -230,14 +241,15 @@ pub fn correct_input_words(
         }
     }
 
-    for p in expected_pos..chars.len() {
+    for p in expected_pos..expected_graphemes.len() {
         positions.push(p);
         kinds.push(InputKind::Missed);
     }
 
-    let typed: String = text.into();
-    let is_done = expected_pos == chars.len()
-        && typed.chars().count() <= expected_pos
+    let typed = text.into_text();
+    let typed_grapheme_count = grapheme_count(&typed);
+    let is_done = expected_pos == expected_graphemes.len()
+        && typed_grapheme_count <= expected_pos
         && !(typed != expected && typed.chars().all(char::is_whitespace));
 
     (positions, kinds, typed, is_done)
@@ -250,8 +262,16 @@ pub fn output_text<'a>(
 ) -> Vec<(InputKind, &'a str)> {
     assert_eq!(positions.len(), corrections.len());
 
-    let mut errors = Vec::<InputKind>::new();
-    errors.resize(typed.len(), InputKind::Missed);
+    let grapheme_ranges = graphemes(typed)
+        .iter()
+        .scan(0usize, |start, g| {
+            let range = *start..*start + g.len();
+            *start += g.len();
+            Some(range)
+        })
+        .collect_vec();
+
+    let mut errors = vec![InputKind::Missed; grapheme_ranges.len()];
 
     for (&position, &correction) in positions.iter().zip(corrections.iter()) {
         if position < errors.len() {
@@ -263,18 +283,21 @@ pub fn output_text<'a>(
     let mut group_kind = InputKind::Correct;
     let mut group_start = 0;
 
-    for (position, kind) in errors.into_iter().enumerate() {
+    for (index, kind) in errors.into_iter().enumerate() {
         if group_kind != kind {
-            if group_start < position {
-                output.push((group_kind, &typed[group_start..position]));
+            if group_start < index {
+                let start = grapheme_ranges[group_start].start;
+                let end = grapheme_ranges[index].start;
+                output.push((group_kind, &typed[start..end]));
             }
             group_kind = kind;
-            group_start = position;
+            group_start = index;
         }
     }
 
-    if group_start < typed.len() {
-        output.push((group_kind, &typed[group_start..]));
+    if group_start < grapheme_ranges.len() {
+        let start = grapheme_ranges[group_start].start;
+        output.push((group_kind, &typed[start..]));
     }
 
     output
@@ -285,7 +308,7 @@ mod tests {
     use crate::{inputs, kinds};
     use crate::input::{Input, InputKind};
 
-    use super::{correct_input_naive, correct_input_words};
+    use super::{correct_input_naive, correct_input_words, output_text};
 
     mod correct_input_naive {
         use super::*;
@@ -393,6 +416,40 @@ mod tests {
                 "test",
                 false
             ),
+        }
+
+        #[test]
+        fn multibyte_correct() {
+            let (_, kinds, output, done) = correct_input_naive("café", &inputs!["café"]);
+            assert_eq!(kinds, kinds![c a f e]);
+            assert_eq!(output, "café");
+            assert!(done);
+        }
+
+        #[test]
+        fn decomposed_expected_precomposed_typed() {
+            let (_, kinds, output, done) =
+                correct_input_naive("e\u{0301}", &inputs!["é"]);
+            assert_eq!(kinds, vec![InputKind::Correct]);
+            assert_eq!(output, "é");
+            assert!(done);
+        }
+
+        #[test]
+        fn decomposed_entry_rescores_to_correct() {
+            let mut input = inputs!["e"];
+            input.push(Input::Character('\u{0301}'));
+            let (_, kinds, output, done) = correct_input_naive("é", &input);
+            assert_eq!(kinds, vec![InputKind::Correct]);
+            assert_eq!(output, "é");
+            assert!(done);
+        }
+
+        #[test]
+        fn output_text_multibyte() {
+            let (pos, kinds, typed, _) = correct_input_naive("é", &inputs!["é"]);
+            let out = output_text(&pos, &kinds, &typed);
+            assert_eq!(out, vec![(InputKind::Correct, "é")]);
         }
     }
 
@@ -583,6 +640,29 @@ mod tests {
                 "",
                 false,
             ),
+        }
+
+        #[test]
+        fn multibyte_with_output_text() {
+            let (pos, kinds, typed, done) = correct_input_words("café", &inputs!["café"]);
+            assert!(done);
+            assert_eq!(output_text(&pos, &kinds, &typed), vec![(InputKind::Correct, "café")]);
+        }
+
+        #[test]
+        fn mismatched_whitespace_marks_incorrect() {
+            let (_, kinds, _, _) = correct_input_words("one\ttwo", &inputs!["one two"]);
+            assert!(kinds.contains(&InputKind::Incorrect));
+        }
+
+        #[test]
+        fn decomposed_entry_rescores_to_correct() {
+            let mut input = inputs!["e"];
+            input.push(Input::Character('\u{0301}'));
+            let (_, kinds, output, done) = correct_input_words("é", &input);
+            assert_eq!(kinds, vec![InputKind::Correct]);
+            assert_eq!(output, "é");
+            assert!(done);
         }
     }
 }

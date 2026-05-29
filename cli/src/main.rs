@@ -116,8 +116,7 @@ fn run_test(runner: &mut TestRunner) -> Result<(), CliError> {
             _ => {}
         }
         if result_changed {
-            let (positions, corrections, typed, _) =
-                correct_input_naive(&test, runner.inputs());
+            let (positions, corrections, typed, _) = correct_input_naive(&test, runner.inputs());
             write!(term, "{RESTORE_CURSOR}")?;
             write!(term, "{SAVE_CURSOR}")?;
             write!(term, "{}", test_style.apply_to(&test))?;

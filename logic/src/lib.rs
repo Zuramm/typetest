@@ -1,7 +1,9 @@
 mod correction;
 mod input;
+mod input_text;
 mod metrics;
 mod runner;
+mod text;
 
 #[cfg(test)]
 mod test_macros;
@@ -18,3 +20,4 @@ pub use runner::{
     require_word_list, word_lines, RequirementError, TestMetrics, TestRequirements, TestRunner,
     WordListError,
 };
+pub use text::{grapheme_count, normalize, slice_from_grapheme};

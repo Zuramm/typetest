@@ -1,0 +1,81 @@
+use std::ops::Range;
+
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
+
+pub fn normalize(s: &str) -> String {
+    s.nfc().collect()
+}
+
+pub fn grapheme_count(s: &str) -> usize {
+    s.graphemes(true).count()
+}
+
+pub fn graphemes(s: &str) -> Vec<&str> {
+    s.graphemes(true).collect()
+}
+
+pub fn grapheme_at(s: &str, index: usize) -> Option<&str> {
+    s.graphemes(true).nth(index)
+}
+
+pub fn grapheme_byte_range(s: &str, index: usize) -> Option<Range<usize>> {
+    let mut start = 0usize;
+    for (i, g) in s.graphemes(true).enumerate() {
+        if i == index {
+            return Some(start..start + g.len());
+        }
+        start += g.len();
+    }
+    None
+}
+
+pub fn slice_from_grapheme(s: &str, index: usize) -> &str {
+    grapheme_byte_range(s, index)
+        .map(|range| &s[range.start..])
+        .unwrap_or("")
+}
+
+pub fn is_whitespace_grapheme(g: &str) -> bool {
+    !g.is_empty() && g.chars().all(char::is_whitespace)
+}
+
+pub fn remove_last_grapheme(text: &mut String) -> Option<String> {
+    let count = grapheme_count(text);
+    if count == 0 {
+        return None;
+    }
+
+    let byte_start = text
+        .graphemes(true)
+        .take(count - 1)
+        .map(str::len)
+        .sum::<usize>();
+    let removed = text[byte_start..].to_string();
+    text.truncate(byte_start);
+    Some(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_composes_decomposed_e_acute() {
+        assert_eq!(normalize("e\u{0301}"), "é");
+    }
+
+    #[test]
+    fn grapheme_count_treats_composed_as_one() {
+        assert_eq!(grapheme_count("é"), 1);
+        assert_eq!(grapheme_count("e\u{0301}"), 1);
+        assert_eq!(grapheme_count("café"), 4);
+    }
+
+    #[test]
+    fn remove_last_grapheme_works() {
+        let mut text = normalize("café");
+        assert_eq!(super::remove_last_grapheme(&mut text).as_deref(), Some("é"));
+        assert_eq!(text, "caf");
+    }
+}
