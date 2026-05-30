@@ -5,9 +5,10 @@ use std::process;
 use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use logic::{
-    correct_input_naive, default_config_path, generator, output_text, InputKind,
-    RequirementCliOverrides, RequirementError, SettingsError, SettingsLookup, SettingsToml,
-    TestRequirements, TestRunner, WordListError,
+    correct_input_naive, default_config_path, generator, output_text, Difficulty, InputCliOverrides,
+    InputKind, InputRules, KeyAction, RequirementCliOverrides, RequirementError, SettingsError,
+    SettingsLookup, SettingsToml, TestRequirements, TestRunner, TypingState, WordListError,
+    map_backspace, map_key,
 };
 use thiserror::Error;
 
@@ -39,6 +40,9 @@ enum CliError {
 
     #[error("test canceled")]
     Canceled,
+
+    #[error("test failed (difficulty rules)")]
+    DifficultyFailed,
 
     #[error("wpm too low: {actual:.1} (need at least {required:.1})")]
     WpmTooLow { actual: f64, required: f64 },
@@ -84,6 +88,7 @@ impl CliError {
             CliError::EmptyInput => 2,
             CliError::NoWords => 2,
             CliError::Canceled => 130,
+            CliError::DifficultyFailed => 13,
             CliError::WpmTooLow { .. } => 10,
             CliError::AccuracyTooLow { .. } => 11,
             CliError::ConsistencyTooLow { .. } => 12,
@@ -93,7 +98,7 @@ impl CliError {
     }
 }
 
-fn run_test(runner: &mut TestRunner) -> Result<(), CliError> {
+fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError> {
     let test = runner.expected().to_owned();
     let test_style = Style::new().magenta();
     let correct_style = Style::new();
@@ -107,18 +112,31 @@ fn run_test(runner: &mut TestRunner) -> Result<(), CliError> {
 
     loop {
         let mut result_changed = false;
+        let state = TypingState {
+            expected: &test,
+            inputs: runner.inputs(),
+        };
+
         match term.read_key()? {
             console::Key::Escape | console::Key::CtrlC => {
                 return Err(CliError::Canceled);
             }
-            console::Key::Backspace => {
-                runner.delete_letter();
-                result_changed = true;
-            }
-            console::Key::Char(c) => {
-                runner.character(c);
-                result_changed = true;
-            }
+            console::Key::Backspace => match map_backspace(rules, &state) {
+                KeyAction::FailTest => return Err(CliError::DifficultyFailed),
+                KeyAction::Ignore => {}
+                KeyAction::Accept => {
+                    runner.delete_letter();
+                    result_changed = true;
+                }
+            },
+            console::Key::Char(c) => match map_key(rules, &state, c) {
+                KeyAction::FailTest => return Err(CliError::DifficultyFailed),
+                KeyAction::Ignore => {}
+                KeyAction::Accept => {
+                    runner.character(c);
+                    result_changed = true;
+                }
+            },
             _ => {}
         }
         if result_changed {
@@ -187,8 +205,16 @@ struct Args {
     #[arg(short = 'c', long)]
     min_consistency: Option<f64>,
 
+    /// Input difficulty: normal, expert, or master.
+    #[arg(long, value_parser = parse_difficulty)]
+    difficulty: Option<Difficulty>,
+
     #[command(subcommand)]
     generate: Option<GeneratorArgs>,
+}
+
+fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
+    Difficulty::parse(s).ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
 }
 
 #[derive(Subcommand, Debug)]
@@ -219,7 +245,11 @@ fn run() -> Result<(), CliError> {
         min_accuracy: cli.min_accuracy,
         min_consistency: cli.min_consistency,
     });
+    settings.merge_input(&InputCliOverrides {
+        difficulty: cli.difficulty,
+    });
     let requirements = settings.requirements();
+    let rules = settings.input_rules();
 
     let test = match cli.generate {
         None => {
@@ -235,14 +265,18 @@ fn run() -> Result<(), CliError> {
         }
     };
 
-    run_test_with_requirement(&test, &requirements)?;
+    run_test_with_requirement(&test, &requirements, rules)?;
 
     Ok(())
 }
 
-fn run_test_with_requirement(test: &str, requirements: &TestRequirements) -> Result<(), CliError> {
+fn run_test_with_requirement(
+    test: &str,
+    requirements: &TestRequirements,
+    rules: InputRules,
+) -> Result<(), CliError> {
     let mut runner = TestRunner::new(test);
-    run_test(&mut runner)?;
+    run_test(&mut runner, &rules)?;
 
     let metrics = runner.metrics();
     print_result(&metrics);

@@ -21,6 +21,9 @@ pub enum TuiError {
     #[error("test canceled")]
     Canceled,
 
+    #[error("test failed (difficulty rules)")]
+    DifficultyFailed,
+
     #[error("wpm too low: {actual:.1} (need at least {required:.1})")]
     WpmTooLow { actual: f64, required: f64 },
 
@@ -67,6 +70,7 @@ impl TuiError {
             | TuiError::NoWords
             | TuiError::Settings(_) => 2,
             TuiError::Canceled => 130,
+            TuiError::DifficultyFailed => 13,
             TuiError::WpmTooLow { .. } => 10,
             TuiError::AccuracyTooLow { .. } => 11,
             TuiError::ConsistencyTooLow { .. } => 12,

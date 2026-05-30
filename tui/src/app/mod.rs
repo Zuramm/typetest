@@ -60,6 +60,7 @@ pub fn run(model: Model) -> Result<Model, TuiError> {
         match update(&mut model, Msg::Key(key)) {
             Outcome::Continue => {}
             Outcome::Done => return Ok(model),
+            Outcome::Failed => return Err(TuiError::DifficultyFailed),
             Outcome::Canceled => return Err(TuiError::Canceled),
         }
     }

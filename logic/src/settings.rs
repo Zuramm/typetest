@@ -4,7 +4,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::input_policy::{Difficulty, InputRules};
 use crate::runner::TestRequirements;
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct InputSection {
+    #[serde(default)]
+    pub difficulty: Difficulty,
+}
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct RequirementsSection {
@@ -19,6 +26,8 @@ pub struct RequirementsSection {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct SettingsToml {
     #[serde(default)]
+    pub input: InputSection,
+    #[serde(default)]
     pub requirements: RequirementsSection,
 }
 
@@ -32,6 +41,11 @@ pub struct RequirementCliOverrides {
     pub min_wpm: Option<f64>,
     pub min_accuracy: Option<f64>,
     pub min_consistency: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InputCliOverrides {
+    pub difficulty: Option<Difficulty>,
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -129,6 +143,18 @@ impl SettingsToml {
         }
     }
 
+    pub fn merge_input(&mut self, cli: &InputCliOverrides) {
+        if let Some(d) = cli.difficulty {
+            self.input.difficulty = d;
+        }
+    }
+
+    pub fn input_rules(&self) -> InputRules {
+        InputRules {
+            difficulty: self.input.difficulty,
+        }
+    }
+
     pub fn requirements(&self) -> TestRequirements {
         TestRequirements {
             min_wpm: self.requirements.min_wpm,
@@ -183,6 +209,7 @@ min_wpm = 60
                 min_accuracy: 95.0,
                 min_consistency: 80.0,
             },
+            ..SettingsToml::default()
         };
         let req = settings.requirements();
         assert_eq!(req.min_wpm, 40.0);
@@ -241,6 +268,7 @@ min_wpm = 50
                 min_accuracy: 90.0,
                 min_consistency: 70.0,
             },
+            ..SettingsToml::default()
         };
         settings.save(&path).unwrap();
 
@@ -261,6 +289,7 @@ min_wpm = 50
                 min_accuracy: 0.0,
                 min_consistency: 0.0,
             },
+            ..SettingsToml::default()
         };
         settings.merge_requirements(&RequirementCliOverrides::default());
         assert_eq!(settings.requirements.min_wpm, 50.0);
@@ -274,6 +303,7 @@ min_wpm = 50
                 min_accuracy: 0.0,
                 min_consistency: 0.0,
             },
+            ..SettingsToml::default()
         };
         settings.merge_requirements(&RequirementCliOverrides {
             min_wpm: Some(80.0),
@@ -281,6 +311,42 @@ min_wpm = 50
             min_consistency: None,
         });
         assert_eq!(settings.requirements.min_wpm, 80.0);
+    }
+
+    #[test]
+    fn partial_input_file() {
+        let input = r#"
+[input]
+difficulty = "expert"
+"#;
+        let parsed: SettingsToml = toml::from_str(input).unwrap();
+        assert_eq!(parsed.input.difficulty, Difficulty::Expert);
+        assert_eq!(parsed.input_rules().difficulty, Difficulty::Expert);
+    }
+
+    #[test]
+    fn input_dispersal() {
+        let settings = SettingsToml {
+            input: InputSection {
+                difficulty: Difficulty::Master,
+            },
+            ..SettingsToml::default()
+        };
+        assert_eq!(settings.input_rules().difficulty, Difficulty::Master);
+    }
+
+    #[test]
+    fn merge_input_cli_overrides_file() {
+        let mut settings = SettingsToml {
+            input: InputSection {
+                difficulty: Difficulty::Expert,
+            },
+            ..SettingsToml::default()
+        };
+        settings.merge_input(&InputCliOverrides {
+            difficulty: Some(Difficulty::Normal),
+        });
+        assert_eq!(settings.input.difficulty, Difficulty::Normal);
     }
 
     #[test]

@@ -40,6 +40,11 @@ pub fn is_whitespace_grapheme(g: &str) -> bool {
     !g.is_empty() && g.chars().all(char::is_whitespace)
 }
 
+/// Whether a single keypress is word-submitting whitespace (same rule as [`is_whitespace_grapheme`]).
+pub fn is_whitespace_char(c: char) -> bool {
+    is_whitespace_grapheme(&c.to_string())
+}
+
 pub fn remove_last_grapheme(text: &mut String) -> Option<String> {
     let count = grapheme_count(text);
     if count == 0 {

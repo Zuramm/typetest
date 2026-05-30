@@ -1,5 +1,6 @@
 mod correction;
 mod input;
+mod input_policy;
 mod input_text;
 mod metrics;
 mod runner;
@@ -14,6 +15,7 @@ pub mod generator;
 
 pub use correction::{correct_input_naive, correct_input_words, output_text};
 pub use input::{Input, InputKind};
+pub use input_policy::{Difficulty, InputRules, KeyAction, TypingState, map_backspace, map_key};
 pub use metrics::{
     consistency_by_second, consistency_score, cpm, cpm_from_timestamps, test_duration, wpm,
     wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,
@@ -23,8 +25,8 @@ pub use runner::{
     WordListError,
 };
 pub use settings::{
-    default_config_path, RequirementCliOverrides, RequirementsSection, SettingsError,
-    SettingsLookup, SettingsToml,
+    default_config_path, InputCliOverrides, InputSection, RequirementCliOverrides,
+    RequirementsSection, SettingsError, SettingsLookup, SettingsToml,
 };
-pub use text::{grapheme_count, graphemes, normalize, slice_from_grapheme};
+pub use text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, normalize, slice_from_grapheme};
 pub use wrap::{cursor_cell, wrap_line_ranges, wrap_line_starts, wrap_line_starts_for_text};

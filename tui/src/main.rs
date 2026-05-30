@@ -3,8 +3,8 @@ use std::process;
 
 use clap::{Parser, Subcommand};
 use logic::{
-    default_config_path, generator, RequirementCliOverrides, SettingsLookup, SettingsToml,
-    TestRequirements,
+    default_config_path, generator, Difficulty, InputCliOverrides, RequirementCliOverrides,
+    SettingsLookup, SettingsToml, TestRequirements,
 };
 
 mod app;
@@ -66,8 +66,16 @@ struct Args {
     #[arg(short = 'c', long)]
     min_consistency: Option<f64>,
 
+    /// Input difficulty: normal, expert, or master.
+    #[arg(long, value_parser = parse_difficulty)]
+    difficulty: Option<Difficulty>,
+
     #[command(subcommand)]
     generate: Option<GeneratorArgs>,
+}
+
+fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
+    Difficulty::parse(s).ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
 }
 
 #[derive(Subcommand, Debug)]
@@ -97,7 +105,11 @@ fn run() -> Result<(), TuiError> {
         min_accuracy: cli.min_accuracy,
         min_consistency: cli.min_consistency,
     });
+    settings.merge_input(&InputCliOverrides {
+        difficulty: cli.difficulty,
+    });
     let requirements = settings.requirements();
+    let rules = settings.input_rules();
 
     let test = match cli.generate {
         None => input,
@@ -108,13 +120,17 @@ fn run() -> Result<(), TuiError> {
         }
     };
 
-    run_test_with_requirement(&test, &requirements)?;
+    run_test_with_requirement(&test, &requirements, rules)?;
 
     Ok(())
 }
 
-fn run_test_with_requirement(test: &str, requirements: &TestRequirements) -> Result<(), TuiError> {
-    let model = app::run(Model::new(test))?;
+fn run_test_with_requirement(
+    test: &str,
+    requirements: &TestRequirements,
+    rules: logic::InputRules,
+) -> Result<(), TuiError> {
+    let model = app::run(Model::new(test, rules))?;
     let metrics = model.runner().metrics();
 
     print_result(&metrics);

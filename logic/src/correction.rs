@@ -3,7 +3,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::input::{Input, InputKind};
 use crate::input_text::{GraphemeCommit, InputText};
-use crate::text::{grapheme_count, graphemes, is_whitespace_grapheme, normalize};
+use crate::text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, normalize};
 
 fn expected_graphemes(expected: &str) -> (String, Vec<String>) {
     let expected = normalize(expected);
@@ -94,12 +94,17 @@ pub fn correct_input_naive(
     )
 }
 
-pub fn correct_input_words(
-    expected: &str,
-    inputs: &[Input],
-) -> (Vec<usize>, Vec<InputKind>, String, bool) {
+struct WordReplay {
+    positions: Vec<usize>,
+    kinds: Vec<InputKind>,
+    typed: String,
+    expected_pos: usize,
+    expected_graphemes: Vec<String>,
+}
+
+fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
     let mut text = InputText::default();
-    let (expected, expected_graphemes) = expected_graphemes(expected);
+    let (_expected, expected_graphemes) = expected_graphemes(expected);
     let mut positions = Vec::<usize>::new();
     let mut kinds = Vec::<InputKind>::new();
     let mut expected_pos = 0usize;
@@ -110,7 +115,7 @@ pub fn correct_input_words(
             Input::Character(c) => {
                 let c = *c;
 
-                if c.is_whitespace() {
+                if is_whitespace_char(c) {
                     let pressed = expected_pos;
 
                     if let Some(expected_g) = expected_graphemes.get(expected_pos) {
@@ -241,18 +246,96 @@ pub fn correct_input_words(
         }
     }
 
-    for p in expected_pos..expected_graphemes.len() {
-        positions.push(p);
-        kinds.push(InputKind::Missed);
+    WordReplay {
+        positions,
+        kinds,
+        typed: text.into_text(),
+        expected_pos,
+        expected_graphemes,
+    }
+}
+
+fn word_start_index(expected_graphemes: &[String], expected_pos: usize) -> usize {
+    expected_graphemes[..expected_pos]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, g)| is_whitespace_grapheme(g))
+        .map(|(i, _)| i + 1)
+        .unwrap_or(0)
+}
+
+fn typed_current_word(typed: &str) -> String {
+    let gs = graphemes(typed);
+    let start = gs
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, g)| is_whitespace_grapheme(g))
+        .map(|(i, _)| i + 1)
+        .unwrap_or(0);
+    gs[start..].iter().copied().collect()
+}
+
+fn expected_word_at(expected_graphemes: &[String], word_start: usize) -> String {
+    expected_graphemes[word_start..]
+        .iter()
+        .take_while(|g| !is_whitespace_grapheme(g))
+        .map(String::as_str)
+        .collect()
+}
+
+/// Whether the in-progress word (since the last whitespace) has errors.
+pub fn current_word_has_errors(expected: &str, inputs: &[Input]) -> bool {
+    let replay = replay_input_words(expected, inputs);
+    let word_start = word_start_index(&replay.expected_graphemes, replay.expected_pos);
+
+    let has_error_kinds = replay
+        .positions
+        .iter()
+        .zip(replay.kinds.iter())
+        .any(|(&pos, kind)| {
+            pos >= word_start
+                && pos < replay.expected_pos
+                && matches!(kind, InputKind::Incorrect | InputKind::Missed)
+        });
+    if has_error_kinds {
+        return true;
     }
 
-    let typed = text.into_text();
-    let typed_grapheme_count = grapheme_count(&typed);
-    let is_done = expected_pos == expected_graphemes.len()
-        && typed_grapheme_count <= expected_pos
-        && !(typed != expected && typed.chars().all(char::is_whitespace));
+    let typed_word = typed_current_word(&replay.typed);
+    if typed_word.is_empty() {
+        return false;
+    }
 
-    (positions, kinds, typed, is_done)
+    typed_word != expected_word_at(&replay.expected_graphemes, word_start)
+}
+
+/// Classification of the grapheme produced by pressing `c` (after normalization).
+pub fn keystroke_kind(expected: &str, inputs: &[Input], c: char) -> Option<InputKind> {
+    let mut trial = inputs.to_vec();
+    trial.push(Input::Character(c));
+    replay_input_words(expected, &trial).kinds.last().copied()
+}
+
+pub fn correct_input_words(
+    expected: &str,
+    inputs: &[Input],
+) -> (Vec<usize>, Vec<InputKind>, String, bool) {
+    let expected_normalized = normalize(expected);
+    let mut replay = replay_input_words(expected, inputs);
+
+    for p in replay.expected_pos..replay.expected_graphemes.len() {
+        replay.positions.push(p);
+        replay.kinds.push(InputKind::Missed);
+    }
+
+    let typed_grapheme_count = grapheme_count(&replay.typed);
+    let is_done = replay.expected_pos == replay.expected_graphemes.len()
+        && typed_grapheme_count <= replay.expected_pos
+        && !(replay.typed != expected_normalized && replay.typed.chars().all(char::is_whitespace));
+
+    (replay.positions, replay.kinds, replay.typed, is_done)
 }
 
 pub fn output_text<'a>(

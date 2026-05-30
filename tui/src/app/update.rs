@@ -1,10 +1,12 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use logic::{KeyAction, TypingState, map_backspace, map_key};
 
 use super::{model::Model, msg::Msg};
 
 pub enum Outcome {
     Continue,
     Done,
+    Failed,
     Canceled,
 }
 
@@ -19,16 +21,31 @@ fn handle_key(model: &mut Model, key: KeyEvent) -> Outcome {
         return Outcome::Canceled;
     }
 
-    let changed = match key.code {
-        KeyCode::Backspace => {
-            model.runner_mut().delete_letter();
-            true
-        }
-        KeyCode::Char(c) => {
-            model.runner_mut().character(c);
-            true
-        }
-        _ => false,
+    let state = TypingState {
+        expected: model.runner().expected(),
+        inputs: model.runner().inputs(),
+    };
+
+    let action = match key.code {
+        KeyCode::Backspace => map_backspace(model.rules(), &state),
+        KeyCode::Char(c) => map_key(model.rules(), &state, c),
+        _ => KeyAction::Ignore,
+    };
+
+    let changed = match action {
+        KeyAction::FailTest => return Outcome::Failed,
+        KeyAction::Ignore => false,
+        KeyAction::Accept => match key.code {
+            KeyCode::Backspace => {
+                model.runner_mut().delete_letter();
+                true
+            }
+            KeyCode::Char(c) => {
+                model.runner_mut().character(c);
+                true
+            }
+            _ => false,
+        },
     };
 
     if changed && model.runner().is_done() {
