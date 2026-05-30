@@ -1,11 +1,13 @@
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::process;
 
 use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use logic::{
-    correct_input_naive, generator, output_text, InputKind, RequirementError, TestRequirements,
-    TestRunner, WordListError,
+    correct_input_naive, default_config_path, generator, output_text, InputKind,
+    RequirementCliOverrides, RequirementError, SettingsError, SettingsLookup, SettingsToml,
+    TestRequirements, TestRunner, WordListError,
 };
 use thiserror::Error;
 
@@ -49,6 +51,9 @@ enum CliError {
 
     #[error("terminal error: {0}")]
     Io(#[from] io::Error),
+
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
 }
 
 impl From<RequirementError> for CliError {
@@ -83,6 +88,7 @@ impl CliError {
             CliError::AccuracyTooLow { .. } => 11,
             CliError::ConsistencyTooLow { .. } => 12,
             CliError::Io(_) => 1,
+            CliError::Settings(_) => 2,
         }
     }
 }
@@ -142,9 +148,33 @@ fn run_test(runner: &mut TestRunner) -> Result<(), CliError> {
     Ok(())
 }
 
+fn config_long_help() -> &'static str {
+    Box::leak(
+        format!(
+            "Load settings from this TOML file.\n\nDefault when --config is omitted: {}",
+            default_config_path().display()
+        )
+        .into_boxed_str(),
+    )
+}
+
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
+    /// Load settings from this TOML file.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "no_config",
+        help = "Load settings from this TOML file",
+        long_help = config_long_help()
+    )]
+    config: Option<PathBuf>,
+
+    /// Do not read the default config file; use defaults plus CLI flags only.
+    #[arg(long, conflicts_with = "config")]
+    no_config: bool,
+
     /// Exit with an error if words per minute are below this value.
     #[arg(short = 'w', long)]
     min_wpm: Option<f64>,
@@ -180,11 +210,16 @@ fn run() -> Result<(), CliError> {
     let mut rng = rand::rng();
     let input = read_pipe();
 
-    let requirements = TestRequirements {
-        min_wpm: cli.min_wpm.unwrap_or(0.),
-        min_accuracy: cli.min_accuracy.unwrap_or(0.),
-        min_consistency: cli.min_consistency.unwrap_or(0.),
-    };
+    let mut settings = SettingsToml::load(SettingsLookup {
+        config_path: cli.config.as_deref(),
+        skip_file: cli.no_config,
+    })?;
+    settings.merge_requirements(&RequirementCliOverrides {
+        min_wpm: cli.min_wpm,
+        min_accuracy: cli.min_accuracy,
+        min_consistency: cli.min_consistency,
+    });
+    let requirements = settings.requirements();
 
     let test = match cli.generate {
         None => {

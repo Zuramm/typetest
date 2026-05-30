@@ -27,6 +27,20 @@ pub struct SettingsLookup<'a> {
     pub skip_file: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RequirementCliOverrides {
+    pub min_wpm: Option<f64>,
+    pub min_accuracy: Option<f64>,
+    pub min_consistency: Option<f64>,
+}
+
+pub fn default_config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("typetest")
+        .join("config.toml")
+}
+
 #[derive(Debug, Error)]
 pub enum SettingsError {
     #[error("config file not found: {}", path.display())]
@@ -103,6 +117,18 @@ impl SettingsToml {
         toml::to_string_pretty(self).map_err(SettingsError::from)
     }
 
+    pub fn merge_requirements(&mut self, cli: &RequirementCliOverrides) {
+        if let Some(v) = cli.min_wpm {
+            self.requirements.min_wpm = v;
+        }
+        if let Some(v) = cli.min_accuracy {
+            self.requirements.min_accuracy = v;
+        }
+        if let Some(v) = cli.min_consistency {
+            self.requirements.min_consistency = v;
+        }
+    }
+
     pub fn requirements(&self) -> TestRequirements {
         TestRequirements {
             min_wpm: self.requirements.min_wpm,
@@ -110,13 +136,6 @@ impl SettingsToml {
             min_consistency: self.requirements.min_consistency,
         }
     }
-}
-
-fn default_config_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("typetest")
-        .join("config.toml")
 }
 
 #[cfg(test)]
@@ -232,5 +251,50 @@ min_wpm = 50
         .unwrap();
         assert_eq!(loaded, settings);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merge_keeps_file_when_cli_unset() {
+        let mut settings = SettingsToml {
+            requirements: RequirementsSection {
+                min_wpm: 50.0,
+                min_accuracy: 0.0,
+                min_consistency: 0.0,
+            },
+        };
+        settings.merge_requirements(&RequirementCliOverrides::default());
+        assert_eq!(settings.requirements.min_wpm, 50.0);
+    }
+
+    #[test]
+    fn merge_cli_overrides_file() {
+        let mut settings = SettingsToml {
+            requirements: RequirementsSection {
+                min_wpm: 50.0,
+                min_accuracy: 0.0,
+                min_consistency: 0.0,
+            },
+        };
+        settings.merge_requirements(&RequirementCliOverrides {
+            min_wpm: Some(80.0),
+            min_accuracy: None,
+            min_consistency: None,
+        });
+        assert_eq!(settings.requirements.min_wpm, 80.0);
+    }
+
+    #[test]
+    fn merge_defaults_plus_cli() {
+        let mut settings = SettingsToml::load(SettingsLookup {
+            config_path: None,
+            skip_file: true,
+        })
+        .unwrap();
+        settings.merge_requirements(&RequirementCliOverrides {
+            min_wpm: Some(60.0),
+            min_accuracy: None,
+            min_consistency: None,
+        });
+        assert_eq!(settings.requirements().min_wpm, 60.0);
     }
 }

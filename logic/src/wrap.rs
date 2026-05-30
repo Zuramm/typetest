@@ -25,7 +25,7 @@ fn width_after_whitespace(graphemes: &[&str], mut i: usize) -> usize {
 /// Grapheme index ranges for each visual row (end is exclusive).
 pub fn wrap_line_ranges(graphemes: &[&str], width: u16, trim: bool) -> Vec<Range<usize>> {
     if width == 0 || graphemes.is_empty() {
-        return vec![0..graphemes.len()];
+        return std::iter::once(0..graphemes.len()).collect();
     }
 
     let max_width = width as usize;
@@ -81,7 +81,7 @@ pub fn wrap_line_ranges(graphemes: &[&str], width: u16, trim: bool) -> Vec<Range
     }
 
     if ranges.is_empty() {
-        vec![0..0]
+        std::iter::once(0..0).collect()
     } else {
         ranges
     }

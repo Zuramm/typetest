@@ -23,7 +23,8 @@ pub use runner::{
     WordListError,
 };
 pub use settings::{
-    RequirementsSection, SettingsError, SettingsLookup, SettingsToml,
+    default_config_path, RequirementCliOverrides, RequirementsSection, SettingsError,
+    SettingsLookup, SettingsToml,
 };
 pub use text::{grapheme_count, graphemes, normalize, slice_from_grapheme};
 pub use wrap::{cursor_cell, wrap_line_ranges, wrap_line_starts, wrap_line_starts_for_text};

@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use logic::{RequirementError, WordListError};
+use logic::{RequirementError, SettingsError, WordListError};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -32,6 +32,9 @@ pub enum TuiError {
 
     #[error("terminal error: {0}")]
     Io(#[from] io::Error),
+
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
 }
 
 impl From<RequirementError> for TuiError {
@@ -59,7 +62,10 @@ impl From<WordListError> for TuiError {
 impl TuiError {
     pub fn exit_code(&self) -> i32 {
         match self {
-            TuiError::EmptyFile(_) | TuiError::ReadFile { .. } | TuiError::NoWords => 2,
+            TuiError::EmptyFile(_)
+            | TuiError::ReadFile { .. }
+            | TuiError::NoWords
+            | TuiError::Settings(_) => 2,
             TuiError::Canceled => 130,
             TuiError::WpmTooLow { .. } => 10,
             TuiError::AccuracyTooLow { .. } => 11,

@@ -2,7 +2,10 @@ use std::path::PathBuf;
 use std::process;
 
 use clap::{Parser, Subcommand};
-use logic::{generator, TestRequirements};
+use logic::{
+    default_config_path, generator, RequirementCliOverrides, SettingsLookup, SettingsToml,
+    TestRequirements,
+};
 
 mod app;
 mod error;
@@ -21,11 +24,35 @@ fn read_input_file(path: &PathBuf) -> Result<String, TuiError> {
     Ok(input)
 }
 
+fn config_long_help() -> &'static str {
+    Box::leak(
+        format!(
+            "Load settings from this TOML file.\n\nDefault when --config is omitted: {}",
+            default_config_path().display()
+        )
+        .into_boxed_str(),
+    )
+}
+
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
     /// Word list (one per line) or verbatim test text.
     file: PathBuf,
+
+    /// Load settings from this TOML file.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "no_config",
+        help = "Load settings from this TOML file",
+        long_help = config_long_help()
+    )]
+    config: Option<PathBuf>,
+
+    /// Do not read the default config file; use defaults plus CLI flags only.
+    #[arg(long, conflicts_with = "config")]
+    no_config: bool,
 
     /// Exit with an error if words per minute are below this value.
     #[arg(short = 'w', long)]
@@ -61,11 +88,16 @@ fn run() -> Result<(), TuiError> {
     let mut rng = rand::rng();
     let input = read_input_file(&cli.file)?;
 
-    let requirements = TestRequirements {
-        min_wpm: cli.min_wpm.unwrap_or(0.),
-        min_accuracy: cli.min_accuracy.unwrap_or(0.),
-        min_consistency: cli.min_consistency.unwrap_or(0.),
-    };
+    let mut settings = SettingsToml::load(SettingsLookup {
+        config_path: cli.config.as_deref(),
+        skip_file: cli.no_config,
+    })?;
+    settings.merge_requirements(&RequirementCliOverrides {
+        min_wpm: cli.min_wpm,
+        min_accuracy: cli.min_accuracy,
+        min_consistency: cli.min_consistency,
+    });
+    let requirements = settings.requirements();
 
     let test = match cli.generate {
         None => input,
