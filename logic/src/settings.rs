@@ -1,0 +1,236 @@
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::runner::TestRequirements;
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct RequirementsSection {
+    #[serde(default)]
+    pub min_wpm: f64,
+    #[serde(default)]
+    pub min_accuracy: f64,
+    #[serde(default)]
+    pub min_consistency: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct SettingsToml {
+    #[serde(default)]
+    pub requirements: RequirementsSection,
+}
+
+pub struct SettingsLookup<'a> {
+    pub config_path: Option<&'a Path>,
+    pub skip_file: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("config file not found: {}", path.display())]
+    ConfigNotFound { path: PathBuf },
+
+    #[error("failed to read config at {}", path.display())]
+    Read {
+        path: PathBuf,
+        source: io::Error,
+    },
+
+    #[error("failed to write config at {}", path.display())]
+    Write {
+        path: PathBuf,
+        source: io::Error,
+    },
+
+    #[error("failed to parse config{}", path.as_ref().map(|p| format!(" at {}", p.display())).unwrap_or_default())]
+    Parse {
+        path: Option<PathBuf>,
+        source: toml::de::Error,
+    },
+
+    #[error("failed to serialize config")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+impl SettingsToml {
+    pub fn load(lookup: SettingsLookup<'_>) -> Result<Self, SettingsError> {
+        if lookup.skip_file {
+            return Ok(Self::default());
+        }
+
+        let explicit = lookup.config_path.is_some();
+        let path = match lookup.config_path {
+            Some(p) => p.to_path_buf(),
+            None => default_config_path(),
+        };
+
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if explicit {
+                    return Err(SettingsError::ConfigNotFound { path });
+                }
+                return Ok(Self::default());
+            }
+            Err(source) => return Err(SettingsError::Read { path, source }),
+        };
+
+        toml::from_str(&contents).map_err(|source| SettingsError::Parse {
+            path: Some(path),
+            source,
+        })
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|source| SettingsError::Write {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+        }
+        let contents = self.to_toml_string()?;
+        std::fs::write(path, contents).map_err(|source| SettingsError::Write {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    pub fn to_toml_string(&self) -> Result<String, SettingsError> {
+        toml::to_string_pretty(self).map_err(SettingsError::from)
+    }
+
+    pub fn requirements(&self) -> TestRequirements {
+        TestRequirements {
+            min_wpm: self.requirements.min_wpm,
+            min_accuracy: self.requirements.min_accuracy,
+            min_consistency: self.requirements.min_consistency,
+        }
+    }
+}
+
+fn default_config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("typetest")
+        .join("config.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_config_path(label: &str) -> PathBuf {
+        let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "typetest_settings_{}_{}_{label}.toml",
+            std::process::id(),
+            n
+        ))
+    }
+
+    #[test]
+    fn default_round_trip() {
+        let settings = SettingsToml::default();
+        let toml = settings.to_toml_string().unwrap();
+        let parsed: SettingsToml = toml::from_str(&toml).unwrap();
+        assert_eq!(settings, parsed);
+    }
+
+    #[test]
+    fn partial_requirements_file() {
+        let input = r#"
+[requirements]
+min_wpm = 60
+"#;
+        let parsed: SettingsToml = toml::from_str(input).unwrap();
+        assert_eq!(parsed.requirements.min_wpm, 60.0);
+        assert_eq!(parsed.requirements.min_accuracy, 0.0);
+        assert_eq!(parsed.requirements.min_consistency, 0.0);
+    }
+
+    #[test]
+    fn requirements_dispersal() {
+        let settings = SettingsToml {
+            requirements: RequirementsSection {
+                min_wpm: 40.0,
+                min_accuracy: 95.0,
+                min_consistency: 80.0,
+            },
+        };
+        let req = settings.requirements();
+        assert_eq!(req.min_wpm, 40.0);
+        assert_eq!(req.min_accuracy, 95.0);
+        assert_eq!(req.min_consistency, 80.0);
+    }
+
+    #[test]
+    fn load_explicit_path() {
+        let path = temp_config_path("load");
+        fs::write(
+            &path,
+            r#"
+[requirements]
+min_wpm = 50
+"#,
+        )
+        .unwrap();
+
+        let loaded = SettingsToml::load(SettingsLookup {
+            config_path: Some(&path),
+            skip_file: false,
+        })
+        .unwrap();
+        assert_eq!(loaded.requirements.min_wpm, 50.0);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_explicit_missing_path_errors() {
+        let path = temp_config_path("missing");
+        let err = SettingsToml::load(SettingsLookup {
+            config_path: Some(&path),
+            skip_file: false,
+        })
+        .unwrap_err();
+        assert!(matches!(err, SettingsError::ConfigNotFound { .. }));
+    }
+
+    #[test]
+    fn load_skip_file_returns_defaults() {
+        let loaded = SettingsToml::load(SettingsLookup {
+            config_path: None,
+            skip_file: true,
+        })
+        .unwrap();
+        assert_eq!(loaded, SettingsToml::default());
+    }
+
+    #[test]
+    fn save_and_reload() {
+        let path = temp_config_path("save");
+        let settings = SettingsToml {
+            requirements: RequirementsSection {
+                min_wpm: 30.0,
+                min_accuracy: 90.0,
+                min_consistency: 70.0,
+            },
+        };
+        settings.save(&path).unwrap();
+
+        let loaded = SettingsToml::load(SettingsLookup {
+            config_path: Some(&path),
+            skip_file: false,
+        })
+        .unwrap();
+        assert_eq!(loaded, settings);
+        let _ = fs::remove_file(&path);
+    }
+}

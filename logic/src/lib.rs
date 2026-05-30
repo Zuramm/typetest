@@ -3,6 +3,7 @@ mod input;
 mod input_text;
 mod metrics;
 mod runner;
+mod settings;
 mod text;
 mod wrap;
 
@@ -20,6 +21,9 @@ pub use metrics::{
 pub use runner::{
     require_word_list, word_lines, RequirementError, TestMetrics, TestRequirements, TestRunner,
     WordListError,
+};
+pub use settings::{
+    RequirementsSection, SettingsError, SettingsLookup, SettingsToml,
 };
 pub use text::{grapheme_count, graphemes, normalize, slice_from_grapheme};
 pub use wrap::{cursor_cell, wrap_line_ranges, wrap_line_starts, wrap_line_starts_for_text};
