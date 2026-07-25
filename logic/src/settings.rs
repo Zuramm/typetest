@@ -23,12 +23,30 @@ pub struct RequirementsSection {
     pub min_consistency: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct HistorySection {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for HistorySection {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct SettingsToml {
     #[serde(default)]
     pub input: InputSection,
     #[serde(default)]
     pub requirements: RequirementsSection,
+    #[serde(default)]
+    pub history: HistorySection,
 }
 
 pub struct SettingsLookup<'a> {
@@ -362,5 +380,34 @@ difficulty = "expert"
             min_consistency: None,
         });
         assert_eq!(settings.requirements().min_wpm, 60.0);
+    }
+
+    #[test]
+    fn history_enabled_by_default() {
+        assert!(SettingsToml::default().history.enabled);
+    }
+
+    #[test]
+    fn missing_history_section_defaults_to_enabled() {
+        let input = r#"
+[requirements]
+min_wpm = 60
+"#;
+        let parsed: SettingsToml = toml::from_str(input).unwrap();
+        assert!(parsed.history.enabled);
+    }
+
+    #[test]
+    fn history_disabled_round_trips() {
+        let input = r#"
+[history]
+enabled = false
+"#;
+        let parsed: SettingsToml = toml::from_str(input).unwrap();
+        assert!(!parsed.history.enabled);
+
+        let toml = parsed.to_toml_string().unwrap();
+        let reparsed: SettingsToml = toml::from_str(&toml).unwrap();
+        assert_eq!(parsed, reparsed);
     }
 }

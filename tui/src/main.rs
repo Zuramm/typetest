@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::process;
+use std::time::SystemTime;
 
 use clap::{Parser, Subcommand};
+use history::{default_history_path, HistoryStore, SessionData};
 use logic::{
     default_config_path, generator, Difficulty, InputCliOverrides, RequirementCliOverrides,
     SettingsLookup, SettingsToml, TestRequirements,
@@ -34,6 +36,16 @@ fn config_long_help() -> &'static str {
     )
 }
 
+fn history_long_help() -> &'static str {
+    Box::leak(
+        format!(
+            "Record typing history to this SQLite file.\n\nDefault when --history-path is omitted: {}",
+            default_history_path().display()
+        )
+        .into_boxed_str(),
+    )
+}
+
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
@@ -53,6 +65,20 @@ struct Args {
     /// Do not read the default config file; use defaults plus CLI flags only.
     #[arg(long, conflicts_with = "config")]
     no_config: bool,
+
+    /// Record typing history to this SQLite file instead of the default location.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "no_history",
+        help = "Record typing history to this SQLite file",
+        long_help = history_long_help()
+    )]
+    history_path: Option<PathBuf>,
+
+    /// Do not record typing history for this run.
+    #[arg(long, conflicts_with = "history_path")]
+    no_history: bool,
 
     /// Exit with an error if words per minute are below this value.
     #[arg(short = 'w', long)]
@@ -111,6 +137,23 @@ fn run() -> Result<(), TuiError> {
     let requirements = settings.requirements();
     let rules = settings.input_rules();
 
+    let history_enabled = settings.history.enabled && !cli.no_history;
+    let mut history = if history_enabled {
+        let path = cli
+            .history_path
+            .clone()
+            .unwrap_or_else(default_history_path);
+        match HistoryStore::open(&path) {
+            Ok(store) => Some(store),
+            Err(e) => {
+                eprintln!("warning: history disabled: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let test = match cli.generate {
         None => input,
         Some(GeneratorArgs::Random { words }) => {
@@ -120,7 +163,7 @@ fn run() -> Result<(), TuiError> {
         }
     };
 
-    run_test_with_requirement(&test, &requirements, rules)?;
+    run_test_with_requirement(&test, &requirements, rules, history.as_mut())?;
 
     Ok(())
 }
@@ -129,12 +172,50 @@ fn run_test_with_requirement(
     test: &str,
     requirements: &TestRequirements,
     rules: logic::InputRules,
+    history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
+    let started_at = SystemTime::now();
     let model = app::run(Model::new(test, rules))?;
-    let metrics = model.runner().metrics();
+    let runner = model.runner();
+    let metrics = runner.metrics();
 
     print_result(&metrics);
-    metrics.check(requirements)?;
+
+    let check_result = metrics.check(requirements);
+
+    if let Some(store) = history {
+        let (positions, kinds, _, _) = runner.correction();
+        let data = SessionData {
+            client: "tui",
+            difficulty: rules.difficulty,
+            expected: runner.expected(),
+            completed: runner.is_done(),
+            metrics: &metrics,
+            requirements,
+            met_requirements: check_result.is_ok(),
+            started_at_ms: started_at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            timestamps: runner.timestamps(),
+            inputs: runner.inputs(),
+            positions: &positions,
+            kinds: &kinds,
+        };
+        match store.record_session(&data) {
+            Ok(outcome) => {
+                if let Some(e) = outcome.keystrokes_error {
+                    eprintln!("warning: keystrokes not recorded: {e}");
+                }
+                if let Some(e) = outcome.corrections_error {
+                    eprintln!("warning: corrections not recorded: {e}");
+                }
+            }
+            Err(e) => eprintln!("warning: failed to record history: {e}"),
+        }
+    }
+
+    check_result?;
 
     Ok(())
 }

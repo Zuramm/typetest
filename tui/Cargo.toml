@@ -1,5 +1,5 @@
 [package]
-name = "tui"
+name = "typetest-tui"
 version.workspace = true
 edition.workspace = true
 description.workspace = true
@@ -7,6 +7,7 @@ description.workspace = true
 [dependencies]
 clap = { version = "4.5.48", features = ["derive"] }
 crossterm = "0.29.0"
+history = { version = "0.1.0", path = "../history" }
 itertools = "0.14.0"
 logic = { version = "0.1.0", path = "../logic" }
 rand = "0.9.2"

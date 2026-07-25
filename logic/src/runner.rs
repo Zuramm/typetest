@@ -48,11 +48,15 @@ impl TestRunner {
     }
 
     pub fn is_done(&self) -> bool {
-        correct_input_naive(&self.expected, &self.inputs).3
+        self.correction().3
+    }
+
+    pub fn correction(&self) -> (Vec<usize>, Vec<crate::input::InputKind>, String, bool) {
+        correct_input_naive(&self.expected, &self.inputs)
     }
 
     pub fn metrics(&self) -> TestMetrics {
-        let (_, kinds, _, _) = correct_input_naive(&self.expected, &self.inputs);
+        let (_, kinds, _, _) = self.correction();
         let counts = InputErrorCounts::from(kinds.as_slice());
         let consistency_raw = consistency_by_second(&self.timestamps);
 
