@@ -9,6 +9,9 @@ pub enum TuiError {
     #[error("input file is empty: {}", .0.display())]
     EmptyFile(PathBuf),
 
+    #[error("no input — pipe text into typetest-tui on stdin, or pass a file argument")]
+    EmptyInput,
+
     #[error("failed to read input file {path}: {source}")]
     ReadFile {
         path: PathBuf,
@@ -66,6 +69,7 @@ impl TuiError {
     pub fn exit_code(&self) -> i32 {
         match self {
             TuiError::EmptyFile(_)
+            | TuiError::EmptyInput
             | TuiError::ReadFile { .. }
             | TuiError::NoWords
             | TuiError::Settings(_) => 2,

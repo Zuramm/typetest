@@ -1,3 +1,4 @@
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
 use std::time::SystemTime;
@@ -26,6 +27,21 @@ fn read_input_file(path: &PathBuf) -> Result<String, TuiError> {
     Ok(input)
 }
 
+fn read_pipe() -> String {
+    let stdin = io::stdin();
+    let mut stdin = stdin.lock();
+
+    let mut line = String::new();
+
+    while let Ok(n_bytes) = stdin.read_to_string(&mut line) {
+        if n_bytes == 0 {
+            break;
+        }
+    }
+
+    line
+}
+
 fn config_long_help() -> &'static str {
     Box::leak(
         format!(
@@ -49,8 +65,8 @@ fn history_long_help() -> &'static str {
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    /// Word list (one per line) or verbatim test text.
-    file: PathBuf,
+    /// Word list (one per line) or verbatim test text. Reads from stdin if omitted.
+    file: Option<PathBuf>,
 
     /// Load settings from this TOML file.
     #[arg(
@@ -120,7 +136,16 @@ fn run() -> Result<(), TuiError> {
     let cli = Args::parse();
 
     let mut rng = rand::rng();
-    let input = read_input_file(&cli.file)?;
+    let input = match &cli.file {
+        Some(path) => read_input_file(path)?,
+        None => {
+            let piped = read_pipe();
+            if piped.is_empty() {
+                return Err(TuiError::EmptyInput);
+            }
+            piped
+        }
+    };
 
     let mut settings = SettingsToml::load(SettingsLookup {
         config_path: cli.config.as_deref(),
