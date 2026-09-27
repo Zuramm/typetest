@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
@@ -117,7 +118,8 @@ struct Args {
 }
 
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
-    Difficulty::parse(s).ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+    Difficulty::parse(s)
+        .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
 }
 
 #[derive(Subcommand, Debug)]
@@ -230,19 +232,28 @@ fn run_test_with_requirement(
         match store.record_session(&data) {
             Ok(outcome) => {
                 if let Some(e) = outcome.keystrokes_error {
-                    eprintln!("warning: keystrokes not recorded: {e}");
+                    print_error("warning: keystrokes not recorded", e);
                 }
                 if let Some(e) = outcome.corrections_error {
-                    eprintln!("warning: corrections not recorded: {e}");
+                    print_error("warning: corrections not recorded", e);
                 }
             }
-            Err(e) => eprintln!("warning: failed to record history: {e}"),
+            Err(e) => print_error("warning: failed to record history", e),
         }
     }
 
     check_result?;
 
     Ok(())
+}
+
+fn print_error<T: Error>(msg: &str, error: T) {
+    eprintln!("{msg}: {error}");
+    let mut source = error.source();
+    while let Some(error) = source {
+        eprintln!("{error}");
+        source = error.source();
+    }
 }
 
 fn print_result(metrics: &logic::TestMetrics) {

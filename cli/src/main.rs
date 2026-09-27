@@ -240,7 +240,8 @@ struct Args {
 }
 
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
-    Difficulty::parse(s).ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+    Difficulty::parse(s)
+        .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
 }
 
 #[derive(Subcommand, Debug)]
