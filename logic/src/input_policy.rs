@@ -56,6 +56,10 @@ pub fn map_backspace(_rules: &InputRules, _state: &TypingState) -> KeyAction {
     KeyAction::Accept
 }
 
+pub fn map_delete_word(_rules: &InputRules, _state: &TypingState) -> KeyAction {
+    KeyAction::Accept
+}
+
 /// Whitespace that submits/advances a word — same rule as [`crate::correction::correct_input_words`].
 fn is_word_submit(c: char) -> bool {
     is_whitespace_char(c)

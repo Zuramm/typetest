@@ -15,7 +15,9 @@ pub mod generator;
 
 pub use correction::{correct_input_naive, correct_input_words, output_text};
 pub use input::{Input, InputKind};
-pub use input_policy::{Difficulty, InputRules, KeyAction, TypingState, map_backspace, map_key};
+pub use input_policy::{
+    Difficulty, InputRules, KeyAction, TypingState, map_backspace, map_delete_word, map_key,
+};
 pub use metrics::{
     consistency_by_second, consistency_score, cpm, cpm_from_timestamps, test_duration, wpm,
     wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,

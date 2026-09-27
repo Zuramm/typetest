@@ -7,10 +7,10 @@ use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use history::{default_history_path, HistoryStore, SessionData};
 use logic::{
-    correct_input_naive, default_config_path, generator, map_backspace, map_key, output_text,
-    Difficulty, InputCliOverrides, InputKind, InputRules, KeyAction, RequirementCliOverrides,
-    RequirementError, SettingsError, SettingsLookup, SettingsToml, TestRequirements, TestRunner,
-    TypingState, WordListError,
+    correct_input_naive, default_config_path, generator, map_backspace, map_delete_word, map_key,
+    output_text, Difficulty, InputCliOverrides, InputKind, InputRules, KeyAction,
+    RequirementCliOverrides, RequirementError, SettingsError, SettingsLookup, SettingsToml,
+    TestRequirements, TestRunner, TypingState, WordListError,
 };
 use thiserror::Error;
 
@@ -128,6 +128,14 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
                 KeyAction::Ignore => {}
                 KeyAction::Accept => {
                     runner.delete_letter();
+                    result_changed = true;
+                }
+            },
+            console::Key::Char('\u{17}') => match map_delete_word(rules, &state) {
+                KeyAction::FailTest => return Err(CliError::DifficultyFailed),
+                KeyAction::Ignore => {}
+                KeyAction::Accept => {
+                    runner.delete_word();
                     result_changed = true;
                 }
             },

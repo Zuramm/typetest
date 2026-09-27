@@ -42,6 +42,10 @@ impl TestRunner {
         self.push(Input::DeleteLetter, Instant::now());
     }
 
+    pub fn delete_word(&mut self) {
+        self.push(Input::DeleteWord, Instant::now());
+    }
+
     pub fn push(&mut self, input: Input, at: Instant) {
         self.timestamps.push(at);
         self.inputs.push(input);
