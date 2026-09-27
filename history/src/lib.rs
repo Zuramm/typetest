@@ -111,6 +111,16 @@ pub struct HistoryStore {
     conn: Connection,
 }
 
+impl Drop for HistoryStore {
+    /// Best-effort: merges the WAL back into the main database file and truncates the
+    /// sidecar `-wal`/`-shm` files on clean shutdown, so the on-disk state looks like a
+    /// single file at rest. Not required for durability (WAL already fsyncs on commit;
+    /// see `HistoryStore::open`), purely cosmetic cleanup, so errors here are ignored.
+    fn drop(&mut self) {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 impl HistoryStore {
     pub fn open(path: &Path) -> Result<Self, HistoryError> {
         if let Some(parent) = path.parent() {
