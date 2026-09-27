@@ -7,10 +7,10 @@ use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use history::{default_history_path, HistoryStore, SessionData};
 use logic::{
-    correct_input_naive, default_config_path, generator, output_text, Difficulty, InputCliOverrides,
-    InputKind, InputRules, KeyAction, RequirementCliOverrides, RequirementError, SettingsError,
-    SettingsLookup, SettingsToml, TestRequirements, TestRunner, TypingState, WordListError,
-    map_backspace, map_key,
+    correct_input_naive, default_config_path, generator, map_backspace, map_key, output_text,
+    Difficulty, InputCliOverrides, InputKind, InputRules, KeyAction, RequirementCliOverrides,
+    RequirementError, SettingsError, SettingsLookup, SettingsToml, TestRequirements, TestRunner,
+    TypingState, WordListError,
 };
 use thiserror::Error;
 
@@ -163,6 +163,18 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
         }
     }
 
+    write!(term, "{RESTORE_CURSOR}")?;
+    let (positions, corrections, typed, _) = correct_input_naive(&test, runner.inputs());
+    for (kind, text) in output_text(&positions, &corrections, &typed) {
+        let style = match kind {
+            InputKind::Correct => &correct_style,
+            InputKind::Incorrect => &incorrect_style,
+            InputKind::Additional => &incorrect_style,
+            InputKind::Missed => &test_style,
+        };
+        write!(term, "{}", style.apply_to(text))?;
+    }
+
     write!(term, "\n\n")?;
 
     Ok(())
@@ -300,7 +312,7 @@ fn run() -> Result<(), CliError> {
             if input.is_empty() {
                 return Err(CliError::EmptyInput);
             }
-            input
+            input.trim_end().into()
         }
         Some(GeneratorArgs::Random { words }) => {
             let set = logic::word_lines(&input);
