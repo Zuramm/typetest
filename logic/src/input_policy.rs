@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use crate::correction::{current_word_has_errors, keystroke_kind};
+use crate::correction::{current_word_has_errors, current_word_is_empty, keystroke_kind};
 use crate::input::Input;
 use crate::text::is_whitespace_char;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InputRules {
     pub difficulty: Difficulty,
+    pub delete_word_on_mistake: bool,
+    pub delete_word_on_backspace: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -34,6 +36,7 @@ pub enum KeyAction {
     Accept,
     Ignore,
     FailTest,
+    DeleteWord,
 }
 
 pub struct TypingState<'a> {
@@ -43,17 +46,34 @@ pub struct TypingState<'a> {
 
 pub fn map_key(rules: &InputRules, state: &TypingState, c: char) -> KeyAction {
     if is_word_submit(c) {
-        if rules.difficulty == Difficulty::Expert && current_word_has_errors(state.expected, state.inputs) {
+        if rules.delete_word_on_mistake && current_word_is_empty(state.expected, state.inputs) {
+            return KeyAction::Ignore;
+        }
+        let word_has_errors = current_word_has_errors(state.expected, state.inputs);
+        if rules.delete_word_on_mistake && word_has_errors {
+            return KeyAction::DeleteWord;
+        }
+        if rules.difficulty == Difficulty::Expert && word_has_errors {
             return KeyAction::FailTest;
         }
-    } else if rules.difficulty == Difficulty::Master && keystroke_fails_master(state.expected, state.inputs, c) {
-        return KeyAction::FailTest;
+    } else {
+        let is_mistake = keystroke_is_mistake(state.expected, state.inputs, c);
+        if rules.delete_word_on_mistake && is_mistake {
+            return KeyAction::DeleteWord;
+        }
+        if rules.difficulty == Difficulty::Master && is_mistake {
+            return KeyAction::FailTest;
+        }
     }
     KeyAction::Accept
 }
 
-pub fn map_backspace(_rules: &InputRules, _state: &TypingState) -> KeyAction {
-    KeyAction::Accept
+pub fn map_backspace(rules: &InputRules, _state: &TypingState) -> KeyAction {
+    if rules.delete_word_on_backspace {
+        KeyAction::DeleteWord
+    } else {
+        KeyAction::Accept
+    }
 }
 
 pub fn map_delete_word(_rules: &InputRules, _state: &TypingState) -> KeyAction {
@@ -65,7 +85,7 @@ fn is_word_submit(c: char) -> bool {
     is_whitespace_char(c)
 }
 
-fn keystroke_fails_master(expected: &str, inputs: &[Input], c: char) -> bool {
+fn keystroke_is_mistake(expected: &str, inputs: &[Input], c: char) -> bool {
     matches!(
         keystroke_kind(expected, inputs, c),
         Some(crate::input::InputKind::Incorrect | crate::input::InputKind::Additional)
@@ -81,6 +101,13 @@ mod tests {
         TypingState { expected, inputs }
     }
 
+    fn rules_with_difficulty(difficulty: Difficulty) -> InputRules {
+        InputRules {
+            difficulty,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn normal_accepts_incorrect_key() {
         let rules = InputRules::default();
@@ -92,9 +119,7 @@ mod tests {
 
     #[test]
     fn master_fails_incorrect_key() {
-        let rules = InputRules {
-            difficulty: Difficulty::Master,
-        };
+        let rules = rules_with_difficulty(Difficulty::Master);
         assert_eq!(
             map_key(&rules, &state("hello", &[]), 'x'),
             KeyAction::FailTest
@@ -103,9 +128,7 @@ mod tests {
 
     #[test]
     fn master_accepts_correct_key() {
-        let rules = InputRules {
-            difficulty: Difficulty::Master,
-        };
+        let rules = rules_with_difficulty(Difficulty::Master);
         assert_eq!(
             map_key(&rules, &state("hello", &[]), 'h'),
             KeyAction::Accept
@@ -114,9 +137,7 @@ mod tests {
 
     #[test]
     fn expert_fails_word_submit_on_wrong_word() {
-        let rules = InputRules {
-            difficulty: Difficulty::Expert,
-        };
+        let rules = rules_with_difficulty(Difficulty::Expert);
         assert_eq!(
             map_key(&rules, &state("hello", &inputs!["helx"]), ' '),
             KeyAction::FailTest
@@ -125,9 +146,7 @@ mod tests {
 
     #[test]
     fn expert_fails_unicode_whitespace_on_wrong_word() {
-        let rules = InputRules {
-            difficulty: Difficulty::Expert,
-        };
+        let rules = rules_with_difficulty(Difficulty::Expert);
         assert_eq!(
             map_key(&rules, &state("one\ttwo", &inputs!["onx"]), '\t'),
             KeyAction::FailTest
@@ -136,9 +155,7 @@ mod tests {
 
     #[test]
     fn expert_accepts_word_submit_on_correct_word() {
-        let rules = InputRules {
-            difficulty: Difficulty::Expert,
-        };
+        let rules = rules_with_difficulty(Difficulty::Expert);
         assert_eq!(
             map_key(&rules, &state("hello world", &inputs!["hello"]), ' '),
             KeyAction::Accept
@@ -147,12 +164,112 @@ mod tests {
 
     #[test]
     fn expert_fails_word_submit_on_incomplete_word() {
-        let rules = InputRules {
-            difficulty: Difficulty::Expert,
-        };
+        let rules = rules_with_difficulty(Difficulty::Expert);
         assert_eq!(
             map_key(&rules, &state("hello", &inputs!["hel"]), ' '),
             KeyAction::FailTest
+        );
+    }
+
+    #[test]
+    fn delete_word_on_mistake_deletes_word_on_incorrect_key() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            map_key(&rules, &state("hello", &inputs!["hel"]), 'x'),
+            KeyAction::DeleteWord
+        );
+    }
+
+    #[test]
+    fn delete_word_on_mistake_deletes_word_on_incomplete_word_submit() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            map_key(&rules, &state("hello world", &inputs!["hel"]), ' '),
+            KeyAction::DeleteWord
+        );
+    }
+
+    #[test]
+    fn delete_word_on_mistake_ignores_word_submit_on_empty_word() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            map_key(&rules, &state("hello world", &[]), ' '),
+            KeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn delete_word_on_mistake_ignores_word_submit_after_own_auto_delete() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..Default::default()
+        };
+        let mut inputs = inputs!["hello x"];
+        assert_eq!(
+            map_key(&rules, &state("hello world", &inputs), 'x'),
+            KeyAction::DeleteWord
+        );
+        // Mirrors what the cli/tui call sites do on `KeyAction::DeleteWord`.
+        inputs.push(Input::Character('x'));
+        inputs.push(Input::DeleteWord);
+        assert_eq!(
+            map_key(&rules, &state("hello world", &inputs), ' '),
+            KeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn delete_word_on_mistake_accepts_correct_key() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            map_key(&rules, &state("hello", &[]), 'h'),
+            KeyAction::Accept
+        );
+    }
+
+    #[test]
+    fn delete_word_on_mistake_takes_priority_over_master_fail() {
+        let rules = InputRules {
+            difficulty: Difficulty::Master,
+            delete_word_on_mistake: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            map_key(&rules, &state("hello", &[]), 'x'),
+            KeyAction::DeleteWord
+        );
+    }
+
+    #[test]
+    fn backspace_deletes_letter_by_default() {
+        let rules = InputRules::default();
+        assert_eq!(
+            map_backspace(&rules, &state("hello", &inputs!["hel"])),
+            KeyAction::Accept
+        );
+    }
+
+    #[test]
+    fn delete_word_on_backspace_deletes_word() {
+        let rules = InputRules {
+            delete_word_on_backspace: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            map_backspace(&rules, &state("hello", &inputs!["hel"])),
+            KeyAction::DeleteWord
         );
     }
 

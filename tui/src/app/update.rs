@@ -35,6 +35,13 @@ fn handle_key(model: &mut Model, key: KeyEvent) -> Outcome {
     let changed = match action {
         KeyAction::FailTest => return Outcome::Failed,
         KeyAction::Ignore => false,
+        KeyAction::DeleteWord => {
+            if let KeyCode::Char(c) = key.code {
+                model.runner_mut().character(c);
+            }
+            model.runner_mut().delete_word();
+            true
+        }
         KeyAction::Accept => match key.code {
             KeyCode::Backspace => {
                 model.runner_mut().delete_letter();

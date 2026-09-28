@@ -285,6 +285,12 @@ fn expected_word_at(expected_graphemes: &[String], word_start: usize) -> String 
         .collect()
 }
 
+/// Whether nothing has been typed yet for the in-progress word (since the last whitespace).
+pub fn current_word_is_empty(expected: &str, inputs: &[Input]) -> bool {
+    let replay = replay_input_words(expected, inputs);
+    typed_current_word(&replay.typed).is_empty()
+}
+
 /// Whether the in-progress word (since the last whitespace) has errors.
 pub fn current_word_has_errors(expected: &str, inputs: &[Input]) -> bool {
     let replay = replay_input_words(expected, inputs);
@@ -497,6 +503,14 @@ mod tests {
                 inputs!["tesx", delete_word, "test"],
                 kinds![t e s & t e s t - - - - -],
                 "test",
+                false
+            ),
+
+            delete_word_on_mistake_at_word_start_keeps_previous_word: (
+                "hello world",
+                inputs!["hello x", delete_word],
+                kinds![h e l l o _ & - - - - -],
+                "hello ",
                 false
             ),
         }

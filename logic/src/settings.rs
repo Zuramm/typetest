@@ -11,6 +11,10 @@ use crate::runner::TestRequirements;
 pub struct InputSection {
     #[serde(default)]
     pub difficulty: Difficulty,
+    #[serde(default)]
+    pub delete_word_on_mistake: bool,
+    #[serde(default)]
+    pub delete_word_on_backspace: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -64,6 +68,8 @@ pub struct RequirementCliOverrides {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct InputCliOverrides {
     pub difficulty: Option<Difficulty>,
+    pub delete_word_on_mistake: bool,
+    pub delete_word_on_backspace: bool,
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -165,11 +171,19 @@ impl SettingsToml {
         if let Some(d) = cli.difficulty {
             self.input.difficulty = d;
         }
+        if cli.delete_word_on_mistake {
+            self.input.delete_word_on_mistake = true;
+        }
+        if cli.delete_word_on_backspace {
+            self.input.delete_word_on_backspace = true;
+        }
     }
 
     pub fn input_rules(&self) -> InputRules {
         InputRules {
             difficulty: self.input.difficulty,
+            delete_word_on_mistake: self.input.delete_word_on_mistake,
+            delete_word_on_backspace: self.input.delete_word_on_backspace,
         }
     }
 
@@ -347,6 +361,7 @@ difficulty = "expert"
         let settings = SettingsToml {
             input: InputSection {
                 difficulty: Difficulty::Master,
+                ..InputSection::default()
             },
             ..SettingsToml::default()
         };
@@ -358,13 +373,40 @@ difficulty = "expert"
         let mut settings = SettingsToml {
             input: InputSection {
                 difficulty: Difficulty::Expert,
+                ..InputSection::default()
             },
             ..SettingsToml::default()
         };
         settings.merge_input(&InputCliOverrides {
             difficulty: Some(Difficulty::Normal),
+            delete_word_on_mistake: false,
+            delete_word_on_backspace: false,
         });
         assert_eq!(settings.input.difficulty, Difficulty::Normal);
+    }
+
+    #[test]
+    fn merge_input_cli_enables_delete_word_on_mistake() {
+        let mut settings = SettingsToml::default();
+        settings.merge_input(&InputCliOverrides {
+            difficulty: None,
+            delete_word_on_mistake: true,
+            delete_word_on_backspace: false,
+        });
+        assert!(settings.input.delete_word_on_mistake);
+        assert!(settings.input_rules().delete_word_on_mistake);
+    }
+
+    #[test]
+    fn merge_input_cli_enables_delete_word_on_backspace() {
+        let mut settings = SettingsToml::default();
+        settings.merge_input(&InputCliOverrides {
+            difficulty: None,
+            delete_word_on_mistake: false,
+            delete_word_on_backspace: true,
+        });
+        assert!(settings.input.delete_word_on_backspace);
+        assert!(settings.input_rules().delete_word_on_backspace);
     }
 
     #[test]

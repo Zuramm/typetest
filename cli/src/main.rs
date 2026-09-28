@@ -126,6 +126,10 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
             console::Key::Backspace => match map_backspace(rules, &state) {
                 KeyAction::FailTest => return Err(CliError::DifficultyFailed),
                 KeyAction::Ignore => {}
+                KeyAction::DeleteWord => {
+                    runner.delete_word();
+                    result_changed = true;
+                }
                 KeyAction::Accept => {
                     runner.delete_letter();
                     result_changed = true;
@@ -133,7 +137,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
             },
             console::Key::Char('\u{17}') => match map_delete_word(rules, &state) {
                 KeyAction::FailTest => return Err(CliError::DifficultyFailed),
-                KeyAction::Ignore => {}
+                KeyAction::Ignore | KeyAction::DeleteWord => {}
                 KeyAction::Accept => {
                     runner.delete_word();
                     result_changed = true;
@@ -142,6 +146,11 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
             console::Key::Char(c) => match map_key(rules, &state, c) {
                 KeyAction::FailTest => return Err(CliError::DifficultyFailed),
                 KeyAction::Ignore => {}
+                KeyAction::DeleteWord => {
+                    runner.character(c);
+                    runner.delete_word();
+                    result_changed = true;
+                }
                 KeyAction::Accept => {
                     runner.character(c);
                     result_changed = true;
@@ -255,6 +264,14 @@ struct Args {
     #[arg(long, value_parser = parse_difficulty)]
     difficulty: Option<Difficulty>,
 
+    /// Automatically delete the current word when you type a mistake in it.
+    #[arg(long)]
+    delete_word_on_mistake: bool,
+
+    /// Backspace deletes the whole current word instead of a single letter.
+    #[arg(long)]
+    delete_word_on_backspace: bool,
+
     #[command(subcommand)]
     generate: Option<GeneratorArgs>,
 }
@@ -294,6 +311,8 @@ fn run() -> Result<(), CliError> {
     });
     settings.merge_input(&InputCliOverrides {
         difficulty: cli.difficulty,
+        delete_word_on_mistake: cli.delete_word_on_mistake,
+        delete_word_on_backspace: cli.delete_word_on_backspace,
     });
     let requirements = settings.requirements();
     let rules = settings.input_rules();

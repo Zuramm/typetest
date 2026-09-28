@@ -113,6 +113,14 @@ struct Args {
     #[arg(long, value_parser = parse_difficulty)]
     difficulty: Option<Difficulty>,
 
+    /// Automatically delete the current word when you type a mistake in it.
+    #[arg(long)]
+    delete_word_on_mistake: bool,
+
+    /// Backspace deletes the whole current word instead of a single letter.
+    #[arg(long)]
+    delete_word_on_backspace: bool,
+
     #[command(subcommand)]
     generate: Option<GeneratorArgs>,
 }
@@ -160,6 +168,8 @@ fn run() -> Result<(), TuiError> {
     });
     settings.merge_input(&InputCliOverrides {
         difficulty: cli.difficulty,
+        delete_word_on_mistake: cli.delete_word_on_mistake,
+        delete_word_on_backspace: cli.delete_word_on_backspace,
     });
     let requirements = settings.requirements();
     let rules = settings.input_rules();
