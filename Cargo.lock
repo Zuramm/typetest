@@ -1829,6 +1829,7 @@ dependencies = [
  "crossterm",
  "history",
  "itertools",
+ "libc",
  "logic",
  "rand 0.9.2",
  "ratatui",

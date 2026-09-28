@@ -43,6 +43,47 @@ fn read_pipe() -> String {
     line
 }
 
+// Once stdin has been drained as the test text, crossterm needs it to be the
+// controlling terminal to read keystrokes. On macOS, its fallback of opening
+// `/dev/tty` isn't enough: that alias device can't be registered with kqueue
+// (EINVAL), so the event reader silently fails to init and every keystroke is
+// lost. Re-pointing fd 0 at the real tty device (resolved via stdout/stderr,
+// which are still the terminal) avoids the alias and fixes this.
+#[cfg(unix)]
+fn reconnect_stdin_to_tty() {
+    use std::ffi::{CStr, CString};
+
+    unsafe {
+        if libc::isatty(libc::STDIN_FILENO) == 1 {
+            return;
+        }
+        for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+            if libc::isatty(fd) != 1 {
+                continue;
+            }
+            let name_ptr = libc::ttyname(fd);
+            if name_ptr.is_null() {
+                continue;
+            }
+            let Ok(path) = CStr::from_ptr(name_ptr).to_str() else {
+                continue;
+            };
+            let Ok(c_path) = CString::new(path) else {
+                continue;
+            };
+            let tty_fd = libc::open(c_path.as_ptr(), libc::O_RDWR);
+            if tty_fd >= 0 {
+                libc::dup2(tty_fd, libc::STDIN_FILENO);
+                libc::close(tty_fd);
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn reconnect_stdin_to_tty() {}
+
 fn config_long_help() -> &'static str {
     Box::leak(
         format!(
@@ -150,6 +191,7 @@ fn run() -> Result<(), TuiError> {
         Some(path) => read_input_file(path)?,
         None => {
             let piped = read_pipe();
+            reconnect_stdin_to_tty();
             if piped.is_empty() {
                 return Err(TuiError::EmptyInput);
             }
