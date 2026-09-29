@@ -22,6 +22,7 @@ fn read_input_file(path: &PathBuf) -> Result<String, TuiError> {
         path: path.clone(),
         source,
     })?;
+    let input = input.trim_end().to_owned();
     if input.is_empty() {
         return Err(TuiError::EmptyFile(path.clone()));
     }
@@ -40,7 +41,7 @@ fn read_pipe() -> String {
         }
     }
 
-    line
+    line.trim_end().to_owned()
 }
 
 // Once stdin has been drained as the test text, crossterm needs it to be the
