@@ -241,7 +241,8 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
                         .last()
                         .map(|&(_, space_position)| space_position + 1)
                         .unwrap_or(0)
-                };
+                }
+                .min(expected_graphemes.len());
             }
         }
     }
