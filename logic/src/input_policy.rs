@@ -228,6 +228,31 @@ mod tests {
     }
 
     #[test]
+    fn delete_word_on_mistake_keeps_word_before_wrong_punctuation() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..Default::default()
+        };
+        let mut inputs = inputs!["hello"];
+        assert_eq!(
+            map_key(&rules, &state("hello, world", &inputs), '.'),
+            KeyAction::DeleteWord
+        );
+        // Mirrors what the cli/tui call sites do on `KeyAction::DeleteWord`.
+        inputs.push(Input::Character('.'));
+        inputs.push(Input::DeleteWord);
+        assert_eq!(
+            map_key(&rules, &state("hello, world", &inputs), ','),
+            KeyAction::Accept
+        );
+        inputs.push(Input::Character(','));
+        assert_eq!(
+            map_key(&rules, &state("hello, world", &inputs), ' '),
+            KeyAction::Accept
+        );
+    }
+
+    #[test]
     fn delete_word_on_mistake_accepts_correct_key() {
         let rules = InputRules {
             delete_word_on_mistake: true,

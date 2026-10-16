@@ -45,6 +45,37 @@ pub fn is_whitespace_char(c: char) -> bool {
     is_whitespace_grapheme(&c.to_string())
 }
 
+/// Byte index where the trailing word of `s` starts — what delete-word removes.
+///
+/// Trailing whitespace goes with the word before it. A word is a run of
+/// [UAX #29](https://unicode.org/reports/tr29/) word segments of the same class:
+/// word-like (contains a letter or digit, so `don't`, `3.14` and `snake_case` stay
+/// whole) or symbols (so `hello,` loses `,` first and `...` goes in one go).
+pub fn last_word_start(s: &str) -> usize {
+    let segments: Vec<(usize, &str)> = s.split_word_bound_indices().collect();
+    let mut i = segments.len();
+
+    while i > 0 && is_whitespace_grapheme(segments[i - 1].1) {
+        i -= 1;
+    }
+
+    if let Some(&(_, last)) = i.checked_sub(1).and_then(|j| segments.get(j)) {
+        let word_like = is_word_like(last);
+        while i > 0
+            && !is_whitespace_grapheme(segments[i - 1].1)
+            && is_word_like(segments[i - 1].1) == word_like
+        {
+            i -= 1;
+        }
+    }
+
+    segments.get(i).map_or(s.len(), |&(start, _)| start)
+}
+
+fn is_word_like(segment: &str) -> bool {
+    segment.chars().any(char::is_alphanumeric)
+}
+
 pub fn remove_last_grapheme(text: &mut String) -> Option<String> {
     let count = grapheme_count(text);
     if count == 0 {
@@ -82,5 +113,44 @@ mod tests {
         let mut text = normalize("café");
         assert_eq!(super::remove_last_grapheme(&mut text).as_deref(), Some("é"));
         assert_eq!(text, "caf");
+    }
+
+    fn last_word(s: &str) -> &str {
+        &s[last_word_start(s)..]
+    }
+
+    #[test]
+    fn last_word_splits_trailing_punctuation() {
+        assert_eq!(last_word("hello,"), ",");
+        assert_eq!(last_word("hello"), "hello");
+        assert_eq!(last_word("(hello"), "hello");
+        assert_eq!(last_word("one two"), "two");
+    }
+
+    #[test]
+    fn last_word_includes_trailing_whitespace() {
+        assert_eq!(last_word("one two  "), "two  ");
+        assert_eq!(last_word("hello, "), ", ");
+        assert_eq!(last_word("   "), "   ");
+    }
+
+    #[test]
+    fn last_word_keeps_word_like_segments_whole() {
+        assert_eq!(last_word("say don't"), "don't");
+        assert_eq!(last_word("pi 3.14"), "3.14");
+        assert_eq!(last_word("a snake_case"), "snake_case");
+        assert_eq!(last_word("a café"), "café");
+    }
+
+    #[test]
+    fn last_word_merges_symbol_runs() {
+        assert_eq!(last_word("wait..."), "...");
+        assert_eq!(last_word("a?!"), "?!");
+        assert_eq!(last_word("x -> "), "-> ");
+    }
+
+    #[test]
+    fn last_word_of_empty_is_empty() {
+        assert_eq!(last_word_start(""), 0);
     }
 }

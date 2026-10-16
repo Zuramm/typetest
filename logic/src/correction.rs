@@ -102,28 +102,49 @@ struct WordReplay {
     expected_graphemes: Vec<String>,
 }
 
+/// Alignment state before a typed grapheme was added, so deleting it restores exactly
+/// what it consumed (one expected grapheme, a whole skipped word, or nothing past the end).
+struct Step {
+    expected_pos: usize,
+    kinds_len: usize,
+}
+
 fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
     let mut text = InputText::default();
     let (_expected, expected_graphemes) = expected_graphemes(expected);
     let mut positions = Vec::<usize>::new();
     let mut kinds = Vec::<InputKind>::new();
     let mut expected_pos = 0usize;
-    let mut space_jumps = Vec::<(usize, usize)>::new();
+    let mut steps = Vec::<Step>::new();
+
+    let undo = |steps: &mut Vec<Step>,
+                    positions: &mut Vec<usize>,
+                    kinds: &mut Vec<InputKind>,
+                    expected_pos: &mut usize| {
+        let step = steps.pop().unwrap_or(Step {
+            expected_pos: 0,
+            kinds_len: 0,
+        });
+        *expected_pos = step.expected_pos;
+        kinds.truncate(step.kinds_len);
+        positions.truncate(step.kinds_len);
+    };
 
     for input in inputs {
         match input {
             Input::Character(c) => {
                 let c = *c;
+                let step = Step {
+                    expected_pos,
+                    kinds_len: kinds.len(),
+                };
 
-                if is_whitespace_char(c) {
-                    let pressed = expected_pos;
-
+                let commit = if is_whitespace_char(c) {
                     if let Some(expected_g) = expected_graphemes.get(expected_pos) {
                         let typed_space = c.to_string();
                         if expected_g == &typed_space {
                             positions.push(expected_pos);
                             kinds.push(InputKind::Correct);
-                            space_jumps.push((pressed, pressed));
                             expected_pos += 1;
                         } else if !is_whitespace_grapheme(expected_g) {
                             while expected_graphemes
@@ -143,36 +164,29 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
                                 expected_pos += 1;
                             }
 
-                            let space_position = expected_pos;
                             if let Some(found_g) = expected_graphemes.get(expected_pos) {
-                                if found_g == &typed_space {
-                                    positions.push(expected_pos);
-                                    kinds.push(InputKind::Correct);
-                                    expected_pos += 1;
+                                positions.push(expected_pos);
+                                kinds.push(if found_g == &typed_space {
+                                    InputKind::Correct
                                 } else {
-                                    positions.push(expected_pos);
-                                    kinds.push(InputKind::Incorrect);
-                                    expected_pos += 1;
-                                }
-                                space_jumps.push((pressed, space_position));
+                                    InputKind::Incorrect
+                                });
+                                expected_pos += 1;
                             } else {
                                 positions.push(expected_pos);
                                 kinds.push(InputKind::Additional);
-                                space_jumps.push((pressed, pressed));
                             }
                         } else {
                             positions.push(expected_pos);
                             kinds.push(InputKind::Incorrect);
                             expected_pos += 1;
-                            space_jumps.push((pressed, pressed));
                         }
                     } else {
                         positions.push(expected_pos);
                         kinds.push(InputKind::Additional);
-                        space_jumps.push((pressed, pressed));
                     }
 
-                    text.append(c);
+                    text.append(c)
                 } else {
                     let commit = text.append(c);
                     if commit.is_added() {
@@ -195,54 +209,22 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
                             &expected_graphemes,
                         );
                     }
+                    commit
+                };
+
+                if commit.is_added() {
+                    steps.push(step);
                 }
             }
             Input::DeleteLetter => {
-                let removed = text.delete_letter();
-
-                let mut align_remove = 1;
-                if removed
-                    .as_deref()
-                    .is_some_and(is_whitespace_grapheme)
-                {
-                    if let Some((pressed, space_position)) = space_jumps.pop() {
-                        align_remove += space_position.saturating_sub(pressed);
-                        expected_pos = pressed;
-                    }
-                } else {
-                    expected_pos = expected_pos.saturating_sub(1);
+                if text.delete_letter().is_some() {
+                    undo(&mut steps, &mut positions, &mut kinds, &mut expected_pos);
                 }
-
-                let new_len = kinds.len().saturating_sub(align_remove);
-                kinds.truncate(new_len);
-                positions.truncate(new_len);
             }
             Input::DeleteWord => {
-                let removed = text.delete_word();
-
-                let mut rewind_to = None;
-                for g in removed.iter().rev() {
-                    let mut align_remove = 1;
-                    if is_whitespace_grapheme(g) {
-                        if let Some((pressed, space_position)) = space_jumps.pop() {
-                            align_remove += space_position.saturating_sub(pressed);
-                            rewind_to = Some(pressed);
-                        }
-                    }
-                    let new_len = kinds.len().saturating_sub(align_remove);
-                    kinds.truncate(new_len);
-                    positions.truncate(new_len);
+                for _ in text.delete_word() {
+                    undo(&mut steps, &mut positions, &mut kinds, &mut expected_pos);
                 }
-
-                expected_pos = if let Some(pressed) = rewind_to {
-                    pressed
-                } else {
-                    space_jumps
-                        .last()
-                        .map(|&(_, space_position)| space_position + 1)
-                        .unwrap_or(0)
-                }
-                .min(expected_graphemes.len());
             }
         }
     }
@@ -710,7 +692,7 @@ mod tests {
             delete_additional_space_after_skip: (
                 "abc",
                 inputs!["ab ", delete_letter],
-                kinds![a b - -],
+                kinds![a b -],
                 "ab",
                 false,
             ),
@@ -718,7 +700,7 @@ mod tests {
             delete_past_end_space: (
                 "abc",
                 inputs!["ab ", delete_letter, "c"],
-                kinds![a b - c],
+                kinds![a b c],
                 "abc",
                 true,
             ),
@@ -734,9 +716,41 @@ mod tests {
             delete_word_past_end_space: (
                 "abc",
                 inputs!["ab ", delete_word],
-                kinds![a -],
+                kinds![- - -],
                 "",
                 false,
+            ),
+
+            delete_word_removes_only_wrong_punctuation: (
+                "hello, world",
+                inputs!["hello.", delete_word, ", world"],
+                kinds![h e l l o , _ w o r l d],
+                "hello, world",
+                true,
+            ),
+
+            delete_word_removes_punctuation_with_space: (
+                "hi, yo",
+                inputs!["hi, ", delete_word],
+                kinds![h i - - - -],
+                "hi",
+                false,
+            ),
+
+            delete_word_keeps_contraction_whole: (
+                "don't",
+                inputs!["don'x", delete_word],
+                kinds![- - - - -],
+                "",
+                false,
+            ),
+
+            delete_word_after_additional_letters: (
+                "ab cd",
+                inputs!["abxy", delete_word, "ab cd"],
+                kinds![a b _ c d],
+                "ab cd",
+                true,
             ),
         }
 

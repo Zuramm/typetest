@@ -1,5 +1,5 @@
 use crate::text::{
-    grapheme_at, grapheme_count, is_whitespace_grapheme, normalize, remove_last_grapheme,
+    grapheme_at, grapheme_count, graphemes, last_word_start, normalize, remove_last_grapheme,
 };
 
 pub enum GraphemeCommit {
@@ -62,28 +62,14 @@ impl InputText {
         remove_last_grapheme(&mut self.text)
     }
 
+    /// Removes the trailing word (see [`last_word_start`]), returning its graphemes in order.
     pub fn delete_word(&mut self) -> Vec<String> {
-        let mut removed = Vec::new();
-
-        while self
-            .last_grapheme()
-            .is_some_and(is_whitespace_grapheme)
-        {
-            if let Some(g) = self.delete_letter() {
-                removed.push(g);
-            }
-        }
-
-        while self
-            .last_grapheme()
-            .is_some_and(|g| !is_whitespace_grapheme(g))
-        {
-            if let Some(g) = self.delete_letter() {
-                removed.push(g);
-            }
-        }
-
-        removed.reverse();
+        let start = last_word_start(&self.text);
+        let removed = graphemes(&self.text[start..])
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        self.text.truncate(start);
         removed
     }
 

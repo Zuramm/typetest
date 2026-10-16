@@ -43,9 +43,18 @@ pub fn lines_for_wrap(parts: &DisplayParts, width: u16, style_for_kind: fn(Input
     let gs = graphemes(&parts.text);
     let line_ranges = wrap_line_ranges(&gs, width, true);
 
+    // Wrap ranges are grapheme indices; segments and slicing are byte offsets.
+    let byte_offsets: Vec<usize> = std::iter::once(0)
+        .chain(gs.iter().scan(0, |offset, g| {
+            *offset += g.len();
+            Some(*offset)
+        }))
+        .collect();
+
     line_ranges
         .iter()
-        .map(|range| line_from_range(&parts.text, &parts.segments, range, style_for_kind))
+        .map(|range| byte_offsets[range.start]..byte_offsets[range.end])
+        .map(|range| line_from_range(&parts.text, &parts.segments, &range, style_for_kind))
         .collect()
 }
 
@@ -91,5 +100,27 @@ pub fn style_for_kind(kind: InputKind) -> Style {
             Style::default().fg(Color::Red).add_modifier(Modifier::UNDERLINED)
         }
         InputKind::Missed => Style::default().fg(Color::Magenta),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line_texts(test: &str, width: u16) -> Vec<String> {
+        let parts = build_display(test, &[]);
+        lines_for_wrap(&parts, width, style_for_kind)
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn wraps_multibyte_text_at_word_boundaries() {
+        let test = "Däumig nannte es „einfach unerhört“, dass die Parteiführung Männer";
+        assert_eq!(
+            line_texts(test, 20),
+            vec!["Däumig nannte es", "„einfach unerhört“,", "dass die", "Parteiführung Männer"]
+        );
     }
 }
