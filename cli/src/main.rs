@@ -8,9 +8,9 @@ use console::{Style, Term};
 use history::{default_history_path, HistoryStore, SessionData};
 use logic::{
     correct_input_naive, default_config_path, generator, map_backspace, map_delete_word, map_key,
-    output_text, Difficulty, InputCliOverrides, InputKind, InputRules, KeyAction,
+    output_text, Difficulty, HeaderError, InputCliOverrides, InputKind, InputRules, KeyAction,
     RequirementCliOverrides, RequirementError, SettingsError, SettingsLookup, SettingsToml,
-    TestRequirements, TestRunner, TypingState, WordListError,
+    HeaderMode, TestMetadata, TestRequirements, TestRunner, TypingState, WordListError,
 };
 use thiserror::Error;
 
@@ -60,6 +60,9 @@ enum CliError {
 
     #[error(transparent)]
     Settings(#[from] SettingsError),
+
+    #[error(transparent)]
+    Header(#[from] HeaderError),
 }
 
 impl From<RequirementError> for CliError {
@@ -96,6 +99,7 @@ impl CliError {
             CliError::ConsistencyTooLow { .. } => 12,
             CliError::Io(_) => 1,
             CliError::Settings(_) => 2,
+            CliError::Header(_) => 2,
         }
     }
 }
@@ -272,6 +276,18 @@ struct Args {
     #[arg(long)]
     delete_word_on_backspace: bool,
 
+    /// Parse a `key: value` metadata header at the top of the input: never, auto, or always.
+    #[arg(long, value_name = "MODE", value_parser = parse_header_mode, default_value = "auto")]
+    header: HeaderMode,
+
+    /// Language of the test text, recorded in history. Used when the input header doesn't set it.
+    #[arg(long, value_name = "NAME")]
+    language: Option<String>,
+
+    /// Where the test text came from, recorded in history. Used when the input header doesn't set it.
+    #[arg(long, value_name = "TEXT")]
+    source: Option<String>,
+
     #[command(subcommand)]
     generate: Option<GeneratorArgs>,
 }
@@ -279,6 +295,10 @@ struct Args {
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
     Difficulty::parse(s)
         .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+}
+
+fn parse_header_mode(s: &str) -> Result<HeaderMode, String> {
+    HeaderMode::parse(s).ok_or_else(|| format!("unknown header mode {s:?} (use never, auto, or always)"))
 }
 
 #[derive(Subcommand, Debug)]
@@ -334,6 +354,12 @@ fn run() -> Result<(), CliError> {
         None
     };
 
+    let (header, input) = logic::split_header(&input, cli.header)?;
+    let metadata = header.or(TestMetadata {
+        language: cli.language,
+        source: cli.source,
+    });
+
     let test = match cli.generate {
         None => {
             if input.is_empty() {
@@ -342,19 +368,20 @@ fn run() -> Result<(), CliError> {
             input.trim_end().into()
         }
         Some(GeneratorArgs::Random { words }) => {
-            let set = logic::word_lines(&input);
+            let set = logic::word_lines(input);
             logic::require_word_list(&set)?;
             generator::random(&mut rng, &set, words)
         }
     };
 
-    run_test_with_requirement(&test, &requirements, rules, history.as_mut())?;
+    run_test_with_requirement(&test, &metadata, &requirements, rules, history.as_mut())?;
 
     Ok(())
 }
 
 fn run_test_with_requirement(
     test: &str,
+    metadata: &TestMetadata,
     requirements: &TestRequirements,
     rules: InputRules,
     history: Option<&mut HistoryStore>,
@@ -372,6 +399,8 @@ fn run_test_with_requirement(
         let (positions, kinds, _, _) = runner.correction();
         let data = SessionData {
             client: "cli",
+            language: metadata.language.as_deref(),
+            source: metadata.source.as_deref(),
             difficulty: rules.difficulty,
             expected: runner.expected(),
             completed: runner.is_done(),

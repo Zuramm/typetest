@@ -49,6 +49,8 @@ pub enum HistoryError {
 /// algorithm actually concluded even if that algorithm changes going forward.
 pub struct SessionData<'a> {
     pub client: &'a str,
+    pub language: Option<&'a str>,
+    pub source: Option<&'a str>,
     pub difficulty: Difficulty,
     pub expected: &'a str,
     pub completed: bool,
@@ -76,7 +78,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -211,6 +213,17 @@ fn migrate_merge_corrections(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// Version 3: adds the test text's `language` and `source` to `sessions`. Both are NULL when
+/// unknown (no input header and no CLI override), including for every pre-v3 session.
+fn migrate_add_language_source(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "
+        ALTER TABLE sessions ADD COLUMN language TEXT;
+        ALTER TABLE sessions ADD COLUMN source   TEXT;
+        ",
+    )
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -228,6 +241,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
         match version {
             0 => migrate_initial_schema(&tx),
             1 => migrate_merge_corrections(&tx),
+            2 => migrate_add_language_source(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -292,8 +306,9 @@ impl HistoryStore {
             "INSERT INTO sessions (
                 started_at_ms, client, difficulty, expected_text, completed, duration_ms,
                 wpm, accuracy, consistency_raw, consistency,
-                required_min_wpm, required_min_accuracy, required_min_consistency, met_requirements
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                required_min_wpm, required_min_accuracy, required_min_consistency, met_requirements,
+                language, source
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 data.started_at_ms as i64,
                 data.client,
@@ -309,6 +324,8 @@ impl HistoryStore {
                 data.requirements.min_accuracy,
                 data.requirements.min_consistency,
                 data.met_requirements,
+                data.language,
+                data.source,
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -453,6 +470,8 @@ mod tests {
     ) -> SessionData<'a> {
         SessionData {
             client: "cli",
+            language: Some("english"),
+            source: None,
             difficulty: Difficulty::Normal,
             expected: "hi",
             completed: true,
@@ -565,16 +584,19 @@ mod tests {
             ]
         );
 
-        let (consistency_raw, met): (f64, bool) = store
-            .conn
-            .query_row(
-                "SELECT consistency_raw, met_requirements FROM sessions",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
+        let (consistency_raw, met, language, source): (f64, bool, Option<String>, Option<String>) =
+            store
+                .conn
+                .query_row(
+                    "SELECT consistency_raw, met_requirements, language, source FROM sessions",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
         assert_eq!(consistency_raw, 0.1);
         assert!(met);
+        assert_eq!(language.as_deref(), Some("english"));
+        assert_eq!(source, None);
     }
 
     #[test]

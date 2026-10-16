@@ -2,6 +2,7 @@ mod correction;
 mod input;
 mod input_policy;
 mod input_text;
+mod metadata;
 mod metrics;
 mod runner;
 mod settings;
@@ -18,6 +19,7 @@ pub use input::{Input, InputKind};
 pub use input_policy::{
     Difficulty, InputRules, KeyAction, TypingState, map_backspace, map_delete_word, map_key,
 };
+pub use metadata::{split_header, HeaderError, HeaderMode, TestMetadata};
 pub use metrics::{
     consistency_by_second, consistency_score, cpm, cpm_from_timestamps, test_duration, wpm,
     wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,

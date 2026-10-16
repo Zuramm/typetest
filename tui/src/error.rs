@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use logic::{RequirementError, SettingsError, WordListError};
+use logic::{HeaderError, RequirementError, SettingsError, WordListError};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -41,6 +41,9 @@ pub enum TuiError {
 
     #[error(transparent)]
     Settings(#[from] SettingsError),
+
+    #[error(transparent)]
+    Header(#[from] HeaderError),
 }
 
 impl From<RequirementError> for TuiError {
@@ -72,7 +75,8 @@ impl TuiError {
             | TuiError::EmptyInput
             | TuiError::ReadFile { .. }
             | TuiError::NoWords
-            | TuiError::Settings(_) => 2,
+            | TuiError::Settings(_)
+            | TuiError::Header(_) => 2,
             TuiError::Canceled => 130,
             TuiError::DifficultyFailed => 13,
             TuiError::WpmTooLow { .. } => 10,
