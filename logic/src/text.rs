@@ -7,6 +7,23 @@ pub fn normalize(s: &str) -> String {
     s.nfc().collect()
 }
 
+/// Replaces typographic symbols with their plain-keyboard equivalents, e.g. curly
+/// quotes `“ ”` become `"`, dashes `– —` become `-` and `…` becomes `...`.
+pub fn standardize_typography(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '“' | '”' | '„' | '‟' | '«' | '»' | '″' | '〝' | '〞' => out.push('"'),
+            '‘' | '’' | '‚' | '‛' | '‹' | '›' | '′' => out.push('\''),
+            '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' => out.push('-'),
+            '…' => out.push_str("..."),
+            '\u{a0}' | '\u{2007}' | '\u{2009}' | '\u{200a}' | '\u{202f}' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn grapheme_count(s: &str) -> usize {
     s.graphemes(true).count()
 }
@@ -99,6 +116,20 @@ mod tests {
     #[test]
     fn normalize_composes_decomposed_e_acute() {
         assert_eq!(normalize("e\u{0301}"), "é");
+    }
+
+    #[test]
+    fn standardize_typography_replaces_symbols() {
+        assert_eq!(
+            standardize_typography("“Hi,” she said — it’s… fine"),
+            "\"Hi,\" she said - it's... fine"
+        );
+        assert_eq!(standardize_typography("a\u{a0}b 1–2 „x“"), "a b 1-2 \"x\"");
+    }
+
+    #[test]
+    fn standardize_typography_keeps_plain_text() {
+        assert_eq!(standardize_typography("plain \"text\" - café"), "plain \"text\" - café");
     }
 
     #[test]

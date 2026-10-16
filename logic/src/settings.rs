@@ -44,6 +44,12 @@ impl Default for HistorySection {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct TextSection {
+    #[serde(default)]
+    pub standardize_typography: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct SettingsToml {
     #[serde(default)]
     pub input: InputSection,
@@ -51,6 +57,8 @@ pub struct SettingsToml {
     pub requirements: RequirementsSection,
     #[serde(default)]
     pub history: HistorySection,
+    #[serde(default)]
+    pub text: TextSection,
 }
 
 pub struct SettingsLookup<'a> {
@@ -176,6 +184,12 @@ impl SettingsToml {
         }
         if cli.delete_word_on_backspace {
             self.input.delete_word_on_backspace = true;
+        }
+    }
+
+    pub fn merge_text(&mut self, standardize_typography: bool) {
+        if standardize_typography {
+            self.text.standardize_typography = true;
         }
     }
 
@@ -422,6 +436,27 @@ difficulty = "expert"
             min_consistency: None,
         });
         assert_eq!(settings.requirements().min_wpm, 60.0);
+    }
+
+    #[test]
+    fn standardize_typography_off_by_default() {
+        assert!(!SettingsToml::default().text.standardize_typography);
+    }
+
+    #[test]
+    fn text_section_parses_and_merges() {
+        let input = r#"
+[text]
+standardize_typography = true
+"#;
+        let parsed: SettingsToml = toml::from_str(input).unwrap();
+        assert!(parsed.text.standardize_typography);
+
+        let mut settings = SettingsToml::default();
+        settings.merge_text(false);
+        assert!(!settings.text.standardize_typography);
+        settings.merge_text(true);
+        assert!(settings.text.standardize_typography);
     }
 
     #[test]

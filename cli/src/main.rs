@@ -276,6 +276,10 @@ struct Args {
     #[arg(long)]
     delete_word_on_backspace: bool,
 
+    /// Replace typographic symbols with plain ones (e.g. “ and ” become ", — becomes -).
+    #[arg(long)]
+    standardize_typography: bool,
+
     /// Parse a `key: value` metadata header at the top of the input: never, auto, or always.
     #[arg(long, value_name = "MODE", value_parser = parse_header_mode, default_value = "auto")]
     header: HeaderMode,
@@ -334,6 +338,7 @@ fn run() -> Result<(), CliError> {
         delete_word_on_mistake: cli.delete_word_on_mistake,
         delete_word_on_backspace: cli.delete_word_on_backspace,
     });
+    settings.merge_text(cli.standardize_typography);
     let requirements = settings.requirements();
     let rules = settings.input_rules();
 
@@ -372,6 +377,12 @@ fn run() -> Result<(), CliError> {
             logic::require_word_list(&set)?;
             generator::random(&mut rng, &set, words)
         }
+    };
+
+    let test = if settings.text.standardize_typography {
+        logic::standardize_typography(&test)
+    } else {
+        test
     };
 
     run_test_with_requirement(&test, &metadata, &requirements, rules, history.as_mut())?;
