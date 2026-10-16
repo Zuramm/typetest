@@ -26,17 +26,20 @@ pub enum HistoryError {
         source: rusqlite::Error,
     },
 
-    #[error("failed to initialize history schema")]
+    #[error("failed to migrate history schema")]
     Migrate(#[source] rusqlite::Error),
+
+    #[error(
+        "history database has schema version {found}, but this build only supports up to \
+         version {supported}; update typetest or use a different --history-path"
+    )]
+    UnsupportedVersion { found: i64, supported: i64 },
 
     #[error("failed to record session")]
     RecordSession(#[source] rusqlite::Error),
 
     #[error("failed to record keystrokes")]
     RecordKeystrokes(#[source] rusqlite::Error),
-
-    #[error("failed to record corrections")]
-    RecordCorrections(#[source] rusqlite::Error),
 }
 
 /// Everything known about one completed test, handed to [`HistoryStore::record_session`].
@@ -62,50 +65,178 @@ pub struct SessionData<'a> {
 /// What happened when recording the supplementary (non-essential) parts of a session.
 ///
 /// The `sessions` row itself is all-or-nothing with the call to `record_session` (a failure
-/// there returns `Err` and nothing is persisted). `keystrokes` and `corrections` are each
-/// recorded in their own SAVEPOINT: a failure partway through one group discards only that
-/// group's rows, but must not be silently swallowed, so it's reported back here instead of
-/// failing the whole call.
+/// there returns `Err` and nothing is persisted). `keystrokes` are recorded in their own
+/// SAVEPOINT: a failure partway through discards only the keystroke rows, but must not be
+/// silently swallowed, so it's reported back here instead of failing the whole call.
 #[derive(Debug, Default)]
-#[must_use = "a Some(error) here means keystrokes or corrections were NOT recorded and should be surfaced, not ignored"]
+#[must_use = "a Some(error) here means keystrokes were NOT recorded and should be surfaced, not ignored"]
 pub struct RecordOutcome {
     pub keystrokes_error: Option<HistoryError>,
-    pub corrections_error: Option<HistoryError>,
 }
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS sessions (
-    id                       INTEGER PRIMARY KEY,
-    started_at_ms            INTEGER NOT NULL,
-    client                   TEXT    NOT NULL,
-    difficulty               TEXT    NOT NULL,
-    expected_text            TEXT    NOT NULL,
-    completed                INTEGER NOT NULL,
-    duration_ms              INTEGER NOT NULL,
-    wpm                      REAL    NOT NULL,
-    accuracy                 REAL    NOT NULL,
-    consistency_raw          REAL    NOT NULL,
-    consistency              REAL    NOT NULL,
-    required_min_wpm         REAL    NOT NULL,
-    required_min_accuracy    REAL    NOT NULL,
-    required_min_consistency REAL    NOT NULL,
-    met_requirements         INTEGER NOT NULL
-);
+/// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
+/// [`migrate`] for every schema change; never edit a migration that has shipped.
+const SCHEMA_VERSION: i64 = 2;
 
-CREATE TABLE IF NOT EXISTS keystrokes (
-    session_id  INTEGER NOT NULL REFERENCES sessions(id),
-    seq         INTEGER NOT NULL,
-    elapsed_ms  INTEGER NOT NULL,
-    kind        TEXT    NOT NULL,
-    character   TEXT
-);
+/// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
+/// versioning was introduced already have these tables but report `user_version = 0`.
+fn migrate_initial_schema(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS sessions (
+            id                       INTEGER PRIMARY KEY,
+            started_at_ms            INTEGER NOT NULL,
+            client                   TEXT    NOT NULL,
+            difficulty               TEXT    NOT NULL,
+            expected_text            TEXT    NOT NULL,
+            completed                INTEGER NOT NULL,
+            duration_ms              INTEGER NOT NULL,
+            wpm                      REAL    NOT NULL,
+            accuracy                 REAL    NOT NULL,
+            consistency_raw          REAL    NOT NULL,
+            consistency              REAL    NOT NULL,
+            required_min_wpm         REAL    NOT NULL,
+            required_min_accuracy    REAL    NOT NULL,
+            required_min_consistency REAL    NOT NULL,
+            met_requirements         INTEGER NOT NULL
+        );
 
-CREATE TABLE IF NOT EXISTS corrections (
-    session_id  INTEGER NOT NULL REFERENCES sessions(id),
-    position    INTEGER NOT NULL,
-    kind        TEXT    NOT NULL
-);
-";
+        CREATE TABLE IF NOT EXISTS keystrokes (
+            session_id  INTEGER NOT NULL REFERENCES sessions(id),
+            seq         INTEGER NOT NULL,
+            elapsed_ms  INTEGER NOT NULL,
+            kind        TEXT    NOT NULL,
+            character   TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS corrections (
+            session_id  INTEGER NOT NULL REFERENCES sessions(id),
+            position    INTEGER NOT NULL,
+            kind        TEXT    NOT NULL
+        );
+        ",
+    )
+}
+
+/// Version 2: folds `corrections` into `keystrokes` and drops `seq`.
+///
+/// Every non-delete keystroke has exactly one correction, in the same order, so the n-th
+/// `char` keystroke of a session gets the n-th correction row. The trailing `missed`
+/// corrections (expected graphemes never typed) have no keystroke and are dropped; they are
+/// derivable from `sessions.expected_text` and the highest recorded `position`. `expected` is
+/// the grapheme of the (normalized) expected text at `position`, NULL past its end.
+///
+/// Keystroke order is now the table's rowid order (rows are inserted in typing order).
+fn migrate_merge_corrections(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "
+        ALTER TABLE keystrokes RENAME TO keystrokes_v1;
+
+        CREATE TABLE keystrokes (
+            session_id  INTEGER NOT NULL REFERENCES sessions(id),
+            elapsed_ms  INTEGER NOT NULL,
+            kind        TEXT    NOT NULL,
+            character   TEXT,
+            position    INTEGER,
+            correction  TEXT,
+            expected    TEXT
+        );
+        ",
+    )?;
+
+    let session_ids = tx
+        .prepare("SELECT DISTINCT session_id FROM keystrokes_v1 ORDER BY session_id")?
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut expected_stmt = tx.prepare("SELECT expected_text FROM sessions WHERE id = ?1")?;
+    let mut keystrokes_stmt = tx.prepare(
+        "SELECT elapsed_ms, kind, character FROM keystrokes_v1 WHERE session_id = ?1 ORDER BY seq",
+    )?;
+    let mut corrections_stmt = tx.prepare(
+        "SELECT position, kind FROM corrections WHERE session_id = ?1 ORDER BY rowid",
+    )?;
+
+    for session_id in session_ids {
+        let expected_text: String = expected_stmt
+            .query_row([session_id], |r| r.get(0))
+            .unwrap_or_default();
+        let expected_text = logic::normalize(&expected_text);
+        let expected = logic::graphemes(&expected_text);
+
+        let mut corrections = corrections_stmt
+            .query_map([session_id], |r| {
+                Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter();
+
+        let keystrokes = keystrokes_stmt
+            .query_map([session_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        for (elapsed_ms, kind, character) in keystrokes {
+            let correction = if is_delete_kind(&kind) {
+                None
+            } else {
+                corrections.next()
+            };
+            insert_keystroke(
+                tx,
+                session_id,
+                elapsed_ms,
+                &kind,
+                character.as_deref(),
+                correction.as_ref().map(|(p, k)| (*p, k.as_str())),
+                &expected,
+            )?;
+        }
+    }
+
+    drop(expected_stmt);
+    drop(keystrokes_stmt);
+    drop(corrections_stmt);
+
+    tx.execute_batch(
+        "
+        DROP TABLE keystrokes_v1;
+        DROP TABLE corrections;
+        ",
+    )
+}
+
+fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
+    let tx = conn.transaction().map_err(HistoryError::Migrate)?;
+    let found: i64 = tx
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(HistoryError::Migrate)?;
+
+    if found > SCHEMA_VERSION {
+        return Err(HistoryError::UnsupportedVersion {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+
+    for version in found..SCHEMA_VERSION {
+        match version {
+            0 => migrate_initial_schema(&tx),
+            1 => migrate_merge_corrections(&tx),
+            _ => unreachable!("no migration from schema version {version}"),
+        }
+        .map_err(HistoryError::Migrate)?;
+    }
+
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(HistoryError::Migrate)?;
+    tx.commit().map_err(HistoryError::Migrate)
+}
 
 pub struct HistoryStore {
     conn: Connection,
@@ -132,14 +263,17 @@ impl HistoryStore {
             }
         }
 
-        let conn = Connection::open(path).map_err(|source| HistoryError::Open {
+        let mut conn = Connection::open(path).map_err(|source| HistoryError::Open {
             path: path.to_path_buf(),
             source,
         })?;
 
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
-            .map_err(HistoryError::Migrate)?;
-        conn.execute_batch(SCHEMA).map_err(HistoryError::Migrate)?;
+            .map_err(|source| HistoryError::Open {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        migrate(&mut conn)?;
 
         Ok(Self { conn })
     }
@@ -147,11 +281,10 @@ impl HistoryStore {
     /// Records one completed test.
     ///
     /// Fails outright (nothing persisted) only if the `sessions` row itself can't be written.
-    /// `keystrokes` and `corrections` are each attempted in their own SAVEPOINT; if either
-    /// group hits an error partway through, only that group's rows are discarded (the
-    /// SAVEPOINT rolls back on drop since it's never committed) while the `sessions` row and
-    /// the other group still commit. Those per-group failures are returned in `RecordOutcome`
-    /// rather than swallowed, so the caller can decide how to surface them.
+    /// `keystrokes` are attempted in their own SAVEPOINT; if that hits an error partway
+    /// through, only the keystroke rows are discarded (the SAVEPOINT rolls back on drop since
+    /// it's never committed) while the `sessions` row still commits. That failure is returned
+    /// in `RecordOutcome` rather than swallowed, so the caller can decide how to surface it.
     pub fn record_session(&mut self, data: &SessionData) -> Result<RecordOutcome, HistoryError> {
         let mut tx = self.conn.transaction().map_err(HistoryError::RecordSession)?;
 
@@ -185,16 +318,10 @@ impl HistoryStore {
         let keystrokes_error = insert_keystrokes(&mut tx, session_id, data)
             .err()
             .map(HistoryError::RecordKeystrokes);
-        let corrections_error = insert_corrections(&mut tx, session_id, data)
-            .err()
-            .map(HistoryError::RecordCorrections);
 
         tx.commit().map_err(HistoryError::RecordSession)?;
 
-        Ok(RecordOutcome {
-            keystrokes_error,
-            corrections_error,
-        })
+        Ok(RecordOutcome { keystrokes_error })
     }
 }
 
@@ -205,8 +332,11 @@ fn insert_keystrokes(
 ) -> rusqlite::Result<()> {
     let savepoint = tx.savepoint()?;
     let first_timestamp = data.timestamps.first().copied();
+    let expected_text = logic::normalize(data.expected);
+    let expected = logic::graphemes(&expected_text);
+    let mut corrections = data.positions.iter().zip(data.kinds.iter());
 
-    for (seq, (input, &at)) in data.inputs.iter().zip(data.timestamps.iter()).enumerate() {
+    for (input, &at) in data.inputs.iter().zip(data.timestamps.iter()) {
         let elapsed_ms = first_timestamp
             .map(|first| (at - first).as_millis() as i64)
             .unwrap_or(0);
@@ -215,32 +345,63 @@ fn insert_keystrokes(
             Input::DeleteLetter => ("delete_letter", None),
             Input::DeleteWord => ("delete_word", None),
         };
+        let correction = if is_delete_kind(kind) {
+            None
+        } else {
+            corrections
+                .next()
+                .map(|(&position, &kind)| (position, correction_kind_str(kind)))
+        };
 
-        savepoint.execute(
-            "INSERT INTO keystrokes (session_id, seq, elapsed_ms, kind, character)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![session_id, seq as i64, elapsed_ms, kind, character],
+        insert_keystroke(
+            &savepoint,
+            session_id,
+            elapsed_ms,
+            kind,
+            character.as_deref(),
+            correction,
+            &expected,
         )?;
     }
 
     savepoint.commit()
 }
 
-fn insert_corrections(
-    tx: &mut Transaction,
+/// Inserts one merged keystroke row. `correction` is `(position, kind)`; `expected` is the
+/// session's normalized expected text split into graphemes, used to fill the `expected`
+/// column from `position`.
+fn insert_keystroke(
+    conn: &Connection,
     session_id: i64,
-    data: &SessionData,
+    elapsed_ms: i64,
+    kind: &str,
+    character: Option<&str>,
+    correction: Option<(usize, &str)>,
+    expected: &[&str],
 ) -> rusqlite::Result<()> {
-    let savepoint = tx.savepoint()?;
+    let position = correction.map(|(position, _)| position as i64);
+    let correction_kind = correction.map(|(_, kind)| kind);
+    let expected_grapheme = correction.and_then(|(position, _)| expected.get(position).copied());
 
-    for (&position, &kind) in data.positions.iter().zip(data.kinds.iter()) {
-        savepoint.execute(
-            "INSERT INTO corrections (session_id, position, kind) VALUES (?1, ?2, ?3)",
-            params![session_id, position as i64, correction_kind_str(kind)],
-        )?;
-    }
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO keystrokes (
+            session_id, elapsed_ms, kind, character, position, correction, expected
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    stmt.execute(params![
+        session_id,
+        elapsed_ms,
+        kind,
+        character,
+        position,
+        correction_kind,
+        expected_grapheme,
+    ])?;
+    Ok(())
+}
 
-    savepoint.commit()
+fn is_delete_kind(kind: &str) -> bool {
+    matches!(kind, "delete_letter" | "delete_word")
 }
 
 fn difficulty_str(difficulty: Difficulty) -> &'static str {
@@ -306,6 +467,54 @@ mod tests {
         }
     }
 
+    fn keystroke_rows(store: &HistoryStore) -> Vec<KeystrokeRow> {
+        store
+            .conn
+            .prepare(
+                "SELECT elapsed_ms, kind, character, position, correction, expected
+                 FROM keystrokes ORDER BY rowid",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    type KeystrokeRow = (
+        i64,
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
+
+    fn row(
+        elapsed_ms: i64,
+        kind: &str,
+        character: Option<&str>,
+        correction: Option<(i64, &str, Option<&str>)>,
+    ) -> KeystrokeRow {
+        (
+            elapsed_ms,
+            kind.to_string(),
+            character.map(str::to_string),
+            correction.map(|(p, _, _)| p),
+            correction.map(|(_, k, _)| k.to_string()),
+            correction.and_then(|(_, _, e)| e.map(str::to_string)),
+        )
+    }
+
     #[test]
     fn record_and_query_session() {
         let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
@@ -315,11 +524,13 @@ mod tests {
             start,
             start + Duration::from_millis(100),
             start + Duration::from_millis(250),
+            start + Duration::from_millis(300),
         ];
         let inputs = vec![
             Input::Character('h'),
-            Input::Character('i'),
+            Input::Character('x'),
             Input::DeleteLetter,
+            Input::Character('y'),
         ];
         let positions = vec![0usize, 1usize];
         let kinds = vec![InputKind::Correct, InputKind::Incorrect];
@@ -336,7 +547,6 @@ mod tests {
 
         let outcome = store.record_session(&data).unwrap();
         assert!(outcome.keystrokes_error.is_none());
-        assert!(outcome.corrections_error.is_none());
 
         let sessions: i64 = store
             .conn
@@ -344,17 +554,16 @@ mod tests {
             .unwrap();
         assert_eq!(sessions, 1);
 
-        let keystrokes: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM keystrokes", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(keystrokes, 3);
-
-        let corrections: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM corrections", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(corrections, 2);
+        assert_eq!(
+            keystroke_rows(&store),
+            vec![
+                row(0, "char", Some("h"), Some((0, "correct", Some("h")))),
+                row(100, "char", Some("x"), Some((1, "incorrect", Some("i")))),
+                row(250, "delete_letter", None, None),
+                // Corrections ran out (caller passed fewer than char keystrokes).
+                row(300, "char", Some("y"), None),
+            ]
+        );
 
         let (consistency_raw, met): (f64, bool) = store
             .conn
@@ -366,14 +575,6 @@ mod tests {
             .unwrap();
         assert_eq!(consistency_raw, 0.1);
         assert!(met);
-
-        let incorrect_kind: String = store
-            .conn
-            .query_row("SELECT kind FROM corrections WHERE position = 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(incorrect_kind, "incorrect");
     }
 
     #[test]
@@ -382,9 +583,100 @@ mod tests {
     }
 
     #[test]
-    fn keystroke_failure_is_reported_and_isolated_from_session_and_corrections() {
+    fn open_sets_latest_schema_version() {
+        let store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn open_rejects_newer_schema_version() {
+        let path = std::env::temp_dir().join(format!(
+            "typetest-history-too-new-{}.sqlite3",
+            std::process::id()
+        ));
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+
+        let result = HistoryStore::open(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(matches!(
+            result,
+            Err(HistoryError::UnsupportedVersion { found, supported })
+                if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+        ));
+    }
+
+    #[test]
+    fn migrates_unversioned_database_merging_corrections_into_keystrokes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        // A pre-versioning database: version-1 schema, `user_version` still 0.
+        let tx = conn.transaction().unwrap();
+        migrate_initial_schema(&tx).unwrap();
+        tx.commit().unwrap();
+        conn.execute_batch(
+            "
+            INSERT INTO sessions VALUES
+                (1, 0, 'cli', 'normal', 'hi', 1, 300, 1, 1, 0, 100, 0, 0, 0, 1),
+                (2, 0, 'cli', 'normal', 'ab', 0, 100, 1, 1, 0, 100, 0, 0, 0, 1);
+
+            -- Inserted out of `seq` order to check the migration orders by `seq`.
+            INSERT INTO keystrokes VALUES
+                (1, 2, 200, 'delete_letter', NULL),
+                (1, 0, 0,   'char', 'h'),
+                (1, 1, 100, 'char', 'x'),
+                (1, 3, 300, 'char', 'i'),
+                (1, 4, 400, 'char', 'z'),
+                (2, 0, 0,   'char', 'a');
+
+            INSERT INTO corrections VALUES
+                (1, 0, 'correct'),
+                (1, 1, 'incorrect'),
+                (1, 1, 'correct'),
+                (1, 2, 'additional'),
+                (2, 0, 'correct'),
+                (2, 1, 'missed');
+            ",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+        let store = HistoryStore { conn };
+
+        assert_eq!(
+            keystroke_rows(&store),
+            vec![
+                row(0, "char", Some("h"), Some((0, "correct", Some("h")))),
+                row(100, "char", Some("x"), Some((1, "incorrect", Some("i")))),
+                row(200, "delete_letter", None, None),
+                row(300, "char", Some("i"), Some((1, "correct", Some("i")))),
+                row(400, "char", Some("z"), Some((2, "additional", None))),
+                // Trailing `missed` correction for session 2 has no keystroke and is dropped.
+                row(0, "char", Some("a"), Some((0, "correct", Some("a")))),
+            ]
+        );
+
+        let corrections_table: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'corrections'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(corrections_table, 0);
+    }
+
+    #[test]
+    fn keystroke_failure_is_reported_and_isolated_from_session() {
         let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
-        // Force every keystroke insert to fail without touching sessions/corrections.
+        // Force every keystroke insert to fail without touching sessions.
         store
             .conn
             .execute_batch("DROP TABLE keystrokes;")
@@ -410,62 +702,11 @@ mod tests {
             outcome.keystrokes_error,
             Some(HistoryError::RecordKeystrokes(_))
         ));
-        assert!(outcome.corrections_error.is_none());
 
         let sessions: i64 = store
             .conn
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(sessions, 1, "session row must still commit");
-
-        let corrections: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM corrections", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(corrections, 1, "corrections must still commit");
-    }
-
-    #[test]
-    fn correction_failure_is_reported_and_isolated_from_session_and_keystrokes() {
-        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
-        // Force every correction insert to fail without touching sessions/keystrokes.
-        store
-            .conn
-            .execute_batch("DROP TABLE corrections;")
-            .unwrap();
-
-        let timestamps = vec![Instant::now()];
-        let inputs = vec![Input::Character('h')];
-        let positions = vec![0usize];
-        let kinds = vec![InputKind::Correct];
-        let metrics = sample_metrics();
-        let requirements = sample_requirements();
-        let data = sample_data(
-            &metrics,
-            &requirements,
-            &timestamps,
-            &inputs,
-            &positions,
-            &kinds,
-        );
-
-        let outcome = store.record_session(&data).unwrap();
-        assert!(outcome.keystrokes_error.is_none());
-        assert!(matches!(
-            outcome.corrections_error,
-            Some(HistoryError::RecordCorrections(_))
-        ));
-
-        let sessions: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(sessions, 1, "session row must still commit");
-
-        let keystrokes: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM keystrokes", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(keystrokes, 1, "keystrokes must still commit");
     }
 }

@@ -287,9 +287,6 @@ fn run_test_with_requirement(
                 if let Some(e) = outcome.keystrokes_error {
                     print_error("warning: keystrokes not recorded", e);
                 }
-                if let Some(e) = outcome.corrections_error {
-                    print_error("warning: corrections not recorded", e);
-                }
             }
             Err(e) => print_error("warning: failed to record history", e),
         }
