@@ -7,7 +7,8 @@ use std::time::SystemTime;
 use clap::{Parser, Subcommand};
 use history::{default_history_path, HistoryStore, SessionData};
 use logic::{
-    default_config_path, generator, Difficulty, InputCliOverrides, RequirementCliOverrides,
+    default_config_path, generator, DeleteWordMode, Difficulty, InputCliOverrides,
+    RequirementCliOverrides,
     SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestRequirements,
 };
 
@@ -163,6 +164,14 @@ struct Args {
     #[arg(long)]
     delete_word_on_backspace: bool,
 
+    /// What delete-word removes: text (back to the last whitespace) or expected (back to the start of the expected word).
+    #[arg(long, value_name = "MODE", value_parser = parse_delete_word_mode)]
+    delete_word_mode: Option<DeleteWordMode>,
+
+    /// Delete-word also stops at punctuation (typed punctuation in text mode, expected punctuation in expected mode).
+    #[arg(long)]
+    delete_word_stop_at_punctuation: bool,
+
     /// Replace typographic symbols with plain ones (e.g. “ and ” become ", — becomes -).
     #[arg(long)]
     standardize_typography: bool,
@@ -186,6 +195,10 @@ struct Args {
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
     Difficulty::parse(s)
         .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+}
+
+fn parse_delete_word_mode(s: &str) -> Result<DeleteWordMode, String> {
+    DeleteWordMode::parse(s).ok_or_else(|| format!("unknown delete-word mode {s:?} (use text or expected)"))
 }
 
 fn parse_header_mode(s: &str) -> Result<HeaderMode, String> {
@@ -233,6 +246,8 @@ fn run() -> Result<(), TuiError> {
         difficulty: cli.difficulty,
         delete_word_on_mistake: cli.delete_word_on_mistake,
         delete_word_on_backspace: cli.delete_word_on_backspace,
+        delete_word_mode: cli.delete_word_mode,
+        delete_word_stop_at_punctuation: cli.delete_word_stop_at_punctuation,
     });
     settings.merge_text(cli.standardize_typography);
     let requirements = settings.requirements();

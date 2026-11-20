@@ -8,7 +8,7 @@ use console::{Style, Term};
 use history::{default_history_path, HistoryStore, SessionData};
 use logic::{
     correct_input_naive, default_config_path, generator, map_backspace, map_delete_word, map_key,
-    output_text, Difficulty, HeaderError, InputCliOverrides, InputKind, InputRules, KeyAction,
+    output_text, DeleteWordMode, Difficulty, HeaderError, InputCliOverrides, InputKind, InputRules, KeyAction,
     RequirementCliOverrides, RequirementError, SettingsError, SettingsLookup, SettingsToml,
     HeaderMode, TestMetadata, TestRequirements, TestRunner, TypingState, WordListError,
 };
@@ -131,7 +131,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
                 KeyAction::FailTest => return Err(CliError::DifficultyFailed),
                 KeyAction::Ignore => {}
                 KeyAction::DeleteWord => {
-                    runner.delete_word();
+                    runner.delete_word(rules.delete_word);
                     result_changed = true;
                 }
                 KeyAction::Accept => {
@@ -143,7 +143,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
                 KeyAction::FailTest => return Err(CliError::DifficultyFailed),
                 KeyAction::Ignore | KeyAction::DeleteWord => {}
                 KeyAction::Accept => {
-                    runner.delete_word();
+                    runner.delete_word(rules.delete_word);
                     result_changed = true;
                 }
             },
@@ -152,7 +152,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
                 KeyAction::Ignore => {}
                 KeyAction::DeleteWord => {
                     runner.character(c);
-                    runner.delete_word();
+                    runner.delete_word(rules.delete_word);
                     result_changed = true;
                 }
                 KeyAction::Accept => {
@@ -276,6 +276,14 @@ struct Args {
     #[arg(long)]
     delete_word_on_backspace: bool,
 
+    /// What delete-word removes: text (back to the last whitespace) or expected (back to the start of the expected word).
+    #[arg(long, value_name = "MODE", value_parser = parse_delete_word_mode)]
+    delete_word_mode: Option<DeleteWordMode>,
+
+    /// Delete-word also stops at punctuation (typed punctuation in text mode, expected punctuation in expected mode).
+    #[arg(long)]
+    delete_word_stop_at_punctuation: bool,
+
     /// Replace typographic symbols with plain ones (e.g. “ and ” become ", — becomes -).
     #[arg(long)]
     standardize_typography: bool,
@@ -299,6 +307,10 @@ struct Args {
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
     Difficulty::parse(s)
         .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+}
+
+fn parse_delete_word_mode(s: &str) -> Result<DeleteWordMode, String> {
+    DeleteWordMode::parse(s).ok_or_else(|| format!("unknown delete-word mode {s:?} (use text or expected)"))
 }
 
 fn parse_header_mode(s: &str) -> Result<HeaderMode, String> {
@@ -337,6 +349,8 @@ fn run() -> Result<(), CliError> {
         difficulty: cli.difficulty,
         delete_word_on_mistake: cli.delete_word_on_mistake,
         delete_word_on_backspace: cli.delete_word_on_backspace,
+        delete_word_mode: cli.delete_word_mode,
+        delete_word_stop_at_punctuation: cli.delete_word_stop_at_punctuation,
     });
     settings.merge_text(cli.standardize_typography);
     let requirements = settings.requirements();

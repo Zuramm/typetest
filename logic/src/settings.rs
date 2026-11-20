@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::input::{DeleteWord, DeleteWordMode};
 use crate::input_policy::{Difficulty, InputRules};
 use crate::runner::TestRequirements;
 
@@ -15,6 +16,10 @@ pub struct InputSection {
     pub delete_word_on_mistake: bool,
     #[serde(default)]
     pub delete_word_on_backspace: bool,
+    #[serde(default)]
+    pub delete_word_mode: DeleteWordMode,
+    #[serde(default)]
+    pub delete_word_stop_at_punctuation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -78,6 +83,8 @@ pub struct InputCliOverrides {
     pub difficulty: Option<Difficulty>,
     pub delete_word_on_mistake: bool,
     pub delete_word_on_backspace: bool,
+    pub delete_word_mode: Option<DeleteWordMode>,
+    pub delete_word_stop_at_punctuation: bool,
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -185,6 +192,12 @@ impl SettingsToml {
         if cli.delete_word_on_backspace {
             self.input.delete_word_on_backspace = true;
         }
+        if let Some(mode) = cli.delete_word_mode {
+            self.input.delete_word_mode = mode;
+        }
+        if cli.delete_word_stop_at_punctuation {
+            self.input.delete_word_stop_at_punctuation = true;
+        }
     }
 
     pub fn merge_text(&mut self, standardize_typography: bool) {
@@ -198,6 +211,10 @@ impl SettingsToml {
             difficulty: self.input.difficulty,
             delete_word_on_mistake: self.input.delete_word_on_mistake,
             delete_word_on_backspace: self.input.delete_word_on_backspace,
+            delete_word: DeleteWord {
+                mode: self.input.delete_word_mode,
+                stop_at_punctuation: self.input.delete_word_stop_at_punctuation,
+            },
         }
     }
 
@@ -395,6 +412,7 @@ difficulty = "expert"
             difficulty: Some(Difficulty::Normal),
             delete_word_on_mistake: false,
             delete_word_on_backspace: false,
+            ..Default::default()
         });
         assert_eq!(settings.input.difficulty, Difficulty::Normal);
     }
@@ -406,6 +424,7 @@ difficulty = "expert"
             difficulty: None,
             delete_word_on_mistake: true,
             delete_word_on_backspace: false,
+            ..Default::default()
         });
         assert!(settings.input.delete_word_on_mistake);
         assert!(settings.input_rules().delete_word_on_mistake);
@@ -418,9 +437,43 @@ difficulty = "expert"
             difficulty: None,
             delete_word_on_mistake: false,
             delete_word_on_backspace: true,
+            ..Default::default()
         });
         assert!(settings.input.delete_word_on_backspace);
         assert!(settings.input_rules().delete_word_on_backspace);
+    }
+
+    #[test]
+    fn merge_input_cli_sets_delete_word_rule() {
+        let mut settings = SettingsToml::default();
+        settings.merge_input(&InputCliOverrides {
+            delete_word_mode: Some(DeleteWordMode::Expected),
+            delete_word_stop_at_punctuation: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            settings.input_rules().delete_word,
+            DeleteWord {
+                mode: DeleteWordMode::Expected,
+                stop_at_punctuation: true,
+            }
+        );
+    }
+
+    #[test]
+    fn delete_word_rule_from_file() {
+        let settings: SettingsToml = toml::from_str(
+            r#"
+            [input]
+            delete_word_mode = "expected"
+            delete_word_stop_at_punctuation = true
+            "#,
+        )
+        .unwrap();
+        assert_eq!(settings.input.delete_word_mode, DeleteWordMode::Expected);
+        assert!(settings.input.delete_word_stop_at_punctuation);
+        let parsed: SettingsToml = toml::from_str(&settings.to_toml_string().unwrap()).unwrap();
+        assert_eq!(settings, parsed);
     }
 
     #[test]

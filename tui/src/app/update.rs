@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use logic::{KeyAction, TypingState, map_backspace, map_key};
+use logic::{KeyAction, TypingState, map_backspace, map_delete_word, map_key};
 
 use super::{model::Model, msg::Msg};
 
@@ -26,20 +26,31 @@ fn handle_key(model: &mut Model, key: KeyEvent) -> Outcome {
         inputs: model.runner().inputs(),
     };
 
-    let action = match key.code {
-        KeyCode::Backspace => map_backspace(model.rules(), &state),
-        KeyCode::Char(c) => map_key(model.rules(), &state, c),
-        _ => KeyAction::Ignore,
+    let rule = model.rules().delete_word;
+
+    let action = if is_delete_word(&key) {
+        match map_delete_word(model.rules(), &state) {
+            KeyAction::Accept => KeyAction::DeleteWord,
+            KeyAction::DeleteWord => KeyAction::Ignore,
+            other => other,
+        }
+    } else {
+        match key.code {
+            KeyCode::Backspace => map_backspace(model.rules(), &state),
+            KeyCode::Char(c) => map_key(model.rules(), &state, c),
+            _ => KeyAction::Ignore,
+        }
     };
 
     let changed = match action {
         KeyAction::FailTest => return Outcome::Failed,
         KeyAction::Ignore => false,
         KeyAction::DeleteWord => {
-            if let KeyCode::Char(c) = key.code {
-                model.runner_mut().character(c);
+            match key.code {
+                KeyCode::Char(c) if !is_delete_word(&key) => model.runner_mut().character(c),
+                _ => {}
             }
-            model.runner_mut().delete_word();
+            model.runner_mut().delete_word(rule);
             true
         }
         KeyAction::Accept => match key.code {
@@ -59,6 +70,17 @@ fn handle_key(model: &mut Model, key: KeyEvent) -> Outcome {
         Outcome::Done
     } else {
         Outcome::Continue
+    }
+}
+
+/// Ctrl-W, or Alt/Ctrl-Backspace (terminals differ in what they report).
+fn is_delete_word(key: &KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('w') => key.modifiers.contains(KeyModifiers::CONTROL),
+        KeyCode::Backspace => key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL),
+        _ => false,
     }
 }
 

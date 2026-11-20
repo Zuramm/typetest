@@ -1,9 +1,12 @@
 use itertools::Itertools;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::input::{Input, InputKind};
+use crate::input::{DeleteWord, DeleteWordMode, Input, InputKind};
 use crate::input_text::{GraphemeCommit, InputText};
-use crate::text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, normalize};
+use crate::text::{
+    grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, last_word_start,
+    normalize,
+};
 
 fn expected_graphemes(expected: &str) -> (String, Vec<String>) {
     let expected = normalize(expected);
@@ -49,6 +52,62 @@ fn push_correction(
     }
 }
 
+/// Grapheme count of `typed` left after a delete-word.
+fn delete_word_target(typed: &str, expected_graphemes: &[String], rule: DeleteWord) -> usize {
+    match rule.mode {
+        DeleteWordMode::Text => {
+            grapheme_count(&typed[..last_word_start(typed, rule.stop_at_punctuation)])
+        }
+        DeleteWordMode::Expected => {
+            expected_word_delete_start(typed, expected_graphemes, rule.stop_at_punctuation)
+        }
+    }
+}
+
+/// Start of the current expected word, as a typed grapheme index.
+///
+/// Typed and expected text are aligned by whitespace-separated word, then by position
+/// inside the word, so a wrong letter count in an earlier word doesn't shift the target.
+/// Trailing whitespace goes with the word before it.
+fn expected_word_delete_start(
+    typed: &str,
+    expected_graphemes: &[String],
+    stop_at_punctuation: bool,
+) -> usize {
+    let typed = graphemes(typed);
+    let mut end = typed.len();
+    while end > 0 && is_whitespace_grapheme(typed[end - 1]) {
+        end -= 1;
+    }
+    let start = typed[..end]
+        .iter()
+        .rposition(|g| is_whitespace_grapheme(g))
+        .map_or(0, |i| i + 1);
+    if !stop_at_punctuation || start == end {
+        return start;
+    }
+
+    let word_index = words(&typed[..start]).count();
+    let Some(word) = words(expected_graphemes)
+        .enumerate()
+        .take_while(|&(i, _)| i <= word_index)
+        .last()
+        .map(|(_, word)| word)
+    else {
+        return start;
+    };
+
+    let prefix: String = word[..(end - start).min(word.len())].concat();
+    start + grapheme_count(&prefix[..last_word_start(&prefix, true)])
+}
+
+/// Whitespace-separated words of a grapheme sequence.
+fn words<S: AsRef<str>>(graphemes: &[S]) -> impl Iterator<Item = &[S]> {
+    graphemes
+        .split(|g| is_whitespace_grapheme(g.as_ref()))
+        .filter(|word| !word.is_empty())
+}
+
 pub fn correct_input_naive(
     expected: &str,
     inputs: &[Input],
@@ -73,8 +132,9 @@ pub fn correct_input_naive(
             Input::DeleteLetter => {
                 text.delete_letter();
             }
-            Input::DeleteWord => {
-                text.delete_word();
+            Input::DeleteWord(rule) => {
+                let target = delete_word_target(text.as_str(), &expected_graphemes, *rule);
+                text.truncate_graphemes(target);
             }
         }
     }
@@ -221,8 +281,9 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
                     undo(&mut steps, &mut positions, &mut kinds, &mut expected_pos);
                 }
             }
-            Input::DeleteWord => {
-                for _ in text.delete_word() {
+            Input::DeleteWord(rule) => {
+                let target = delete_word_target(text.as_str(), &expected_graphemes, *rule);
+                for _ in 0..text.truncate_graphemes(target) {
                     undo(&mut steps, &mut positions, &mut kinds, &mut expected_pos);
                 }
             }
@@ -496,6 +557,70 @@ mod tests {
                 "hello ",
                 false
             ),
+
+            delete_word_text_goes_back_to_whitespace: (
+                "say \"hello\").",
+                inputs!["say \"hello\")x", delete_word],
+                kinds![c c c c c c c c c c c c & - - - - - - - - -],
+                "say ",
+                false
+            ),
+
+            delete_word_text_stops_at_typed_punctuation: (
+                "say \"hello\").",
+                inputs!["say \"hello\")x", delete_word_punct],
+                kinds![c c c c c c c c c c c c & -],
+                "say \"hello\")",
+                false
+            ),
+
+            delete_word_expected: (
+                "say \"hello\").",
+                inputs!["say \"hellx", delete_word_expected],
+                kinds![c c c c c c c c c & - - - - - - - - -],
+                "say ",
+                false
+            ),
+
+            delete_word_expected_stops_at_expected_punctuation: (
+                "say \"hello\").",
+                inputs!["say \"hello\")x", delete_word_expected_punct],
+                kinds![c c c c c c c c c c c c & -],
+                "say \"hello\")",
+                false
+            ),
+
+            delete_word_expected_after_extra_letter_in_earlier_word: (
+                "say \"hello\").",
+                inputs!["saty \"hellx", delete_word_expected],
+                kinds![c c & & & & & & c & & - - - - - - - -],
+                "saty ",
+                false
+            ),
+
+            delete_word_expected_whole_word_after_extra_letter_in_earlier_word: (
+                "say \"hello\").",
+                inputs!["saty \"hello\")x", delete_word_expected],
+                kinds![c c & & & & & & c & & & & + - - - - - - - -],
+                "saty ",
+                false
+            ),
+
+            delete_word_expected_punctuation_after_extra_letter_in_earlier_word: (
+                "say \"hello\").",
+                inputs!["saty \"hello\")x", delete_word_expected_punct],
+                kinds![c c & & & & & & c & & & & +],
+                "saty \"hello\")",
+                true
+            ),
+
+            delete_word_expected_trailing_whitespace_goes_with_word: (
+                "hello world",
+                inputs!["hello ", delete_word_expected],
+                kinds![c c c c c c - - - - - - - - - - -],
+                "",
+                false
+            ),
         }
 
         #[test]
@@ -723,7 +848,7 @@ mod tests {
 
             delete_word_removes_only_wrong_punctuation: (
                 "hello, world",
-                inputs!["hello.", delete_word, ", world"],
+                inputs!["hello.", delete_word_punct, ", world"],
                 kinds![h e l l o , _ w o r l d],
                 "hello, world",
                 true,
@@ -731,7 +856,7 @@ mod tests {
 
             delete_word_removes_punctuation_with_space: (
                 "hi, yo",
-                inputs!["hi, ", delete_word],
+                inputs!["hi, ", delete_word_punct],
                 kinds![h i - - - -],
                 "hi",
                 false,
@@ -751,6 +876,54 @@ mod tests {
                 kinds![a b _ c d],
                 "ab cd",
                 true,
+            ),
+
+            delete_word_text_goes_back_to_whitespace: (
+                "say \"hello\").",
+                inputs!["say \"hello\")x", delete_word],
+                kinds![s a y _ - - - - - - - - -],
+                "say ",
+                false,
+            ),
+
+            delete_word_text_stops_at_typed_punctuation: (
+                "say \"hello\").",
+                inputs!["say \"hello\")x", delete_word_punct],
+                kinds![s a y _ q h e l l o q q -],
+                "say \"hello\")",
+                false,
+            ),
+
+            delete_word_expected: (
+                "say \"hello\").",
+                inputs!["say \"hellx", delete_word_expected],
+                kinds![s a y _ - - - - - - - - -],
+                "say ",
+                false,
+            ),
+
+            delete_word_expected_stops_at_expected_punctuation: (
+                "say \"hello\").",
+                inputs!["say \"hello\")x", delete_word_expected_punct],
+                kinds![s a y _ q h e l l o q q -],
+                "say \"hello\")",
+                false,
+            ),
+
+            delete_word_expected_on_mistake_keeps_word_before_punctuation: (
+                "hello, world",
+                inputs!["hello.", delete_word_expected_punct],
+                kinds![h e l l o - - - - - - -],
+                "hello",
+                false,
+            ),
+
+            delete_word_expected_trailing_whitespace_goes_with_word: (
+                "hello world",
+                inputs!["hello ", delete_word_expected],
+                kinds![- - - - - - - - - - -],
+                "",
+                false,
             ),
         }
 

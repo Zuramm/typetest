@@ -15,7 +15,7 @@ mod test_macros;
 pub mod generator;
 
 pub use correction::{correct_input_naive, correct_input_words, output_text};
-pub use input::{Input, InputKind};
+pub use input::{DeleteWord, DeleteWordMode, Input, InputKind};
 pub use input_policy::{
     Difficulty, InputRules, KeyAction, TypingState, map_backspace, map_delete_word, map_key,
 };

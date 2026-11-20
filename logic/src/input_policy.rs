@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::correction::{current_word_has_errors, current_word_is_empty, keystroke_kind};
-use crate::input::Input;
+use crate::input::{DeleteWord, Input};
 use crate::text::is_whitespace_char;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -9,6 +9,7 @@ pub struct InputRules {
     pub difficulty: Difficulty,
     pub delete_word_on_mistake: bool,
     pub delete_word_on_backspace: bool,
+    pub delete_word: DeleteWord,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -95,6 +96,7 @@ fn keystroke_is_mistake(expected: &str, inputs: &[Input], c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::DeleteWordMode;
     use crate::inputs;
 
     fn state<'a>(expected: &'a str, inputs: &'a [Input]) -> TypingState<'a> {
@@ -220,7 +222,7 @@ mod tests {
         );
         // Mirrors what the cli/tui call sites do on `KeyAction::DeleteWord`.
         inputs.push(Input::Character('x'));
-        inputs.push(Input::DeleteWord);
+        inputs.push(Input::DeleteWord(rules.delete_word));
         assert_eq!(
             map_key(&rules, &state("hello world", &inputs), ' '),
             KeyAction::Ignore
@@ -229,27 +231,35 @@ mod tests {
 
     #[test]
     fn delete_word_on_mistake_keeps_word_before_wrong_punctuation() {
-        let rules = InputRules {
-            delete_word_on_mistake: true,
-            ..Default::default()
-        };
-        let mut inputs = inputs!["hello"];
-        assert_eq!(
-            map_key(&rules, &state("hello, world", &inputs), '.'),
-            KeyAction::DeleteWord
-        );
-        // Mirrors what the cli/tui call sites do on `KeyAction::DeleteWord`.
-        inputs.push(Input::Character('.'));
-        inputs.push(Input::DeleteWord);
-        assert_eq!(
-            map_key(&rules, &state("hello, world", &inputs), ','),
-            KeyAction::Accept
-        );
-        inputs.push(Input::Character(','));
-        assert_eq!(
-            map_key(&rules, &state("hello, world", &inputs), ' '),
-            KeyAction::Accept
-        );
+        for mode in [DeleteWordMode::Text, DeleteWordMode::Expected] {
+            let rules = InputRules {
+                delete_word_on_mistake: true,
+                delete_word: DeleteWord {
+                    mode,
+                    stop_at_punctuation: true,
+                },
+                ..Default::default()
+            };
+            let mut inputs = inputs!["hello"];
+            assert_eq!(
+                map_key(&rules, &state("hello, world", &inputs), '.'),
+                KeyAction::DeleteWord
+            );
+            // Mirrors what the cli/tui call sites do on `KeyAction::DeleteWord`.
+            inputs.push(Input::Character('.'));
+            inputs.push(Input::DeleteWord(rules.delete_word));
+            assert_eq!(
+                map_key(&rules, &state("hello, world", &inputs), ','),
+                KeyAction::Accept,
+                "{mode:?}"
+            );
+            inputs.push(Input::Character(','));
+            assert_eq!(
+                map_key(&rules, &state("hello, world", &inputs), ' '),
+                KeyAction::Accept,
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]

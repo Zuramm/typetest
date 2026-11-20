@@ -360,7 +360,7 @@ fn insert_keystrokes(
         let (kind, character) = match input {
             Input::Character(c) => ("char", Some(c.to_string())),
             Input::DeleteLetter => ("delete_letter", None),
-            Input::DeleteWord => ("delete_word", None),
+            Input::DeleteWord(_) => ("delete_word", None),
         };
         let correction = if is_delete_kind(kind) {
             None

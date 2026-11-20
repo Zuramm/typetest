@@ -1,6 +1,4 @@
-use crate::text::{
-    grapheme_at, grapheme_count, graphemes, last_word_start, normalize, remove_last_grapheme,
-};
+use crate::text::{grapheme_at, grapheme_byte_range, grapheme_count, normalize, remove_last_grapheme};
 
 pub enum GraphemeCommit {
     Added { index: usize, grapheme: String },
@@ -62,14 +60,12 @@ impl InputText {
         remove_last_grapheme(&mut self.text)
     }
 
-    /// Removes the trailing word (see [`last_word_start`]), returning its graphemes in order.
-    pub fn delete_word(&mut self) -> Vec<String> {
-        let start = last_word_start(&self.text);
-        let removed = graphemes(&self.text[start..])
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        self.text.truncate(start);
+    /// Keeps the first `count` graphemes, returning how many were removed.
+    pub fn truncate_graphemes(&mut self, count: usize) -> usize {
+        let removed = self.grapheme_count().saturating_sub(count);
+        if let Some(range) = grapheme_byte_range(&self.text, count) {
+            self.text.truncate(range.start);
+        }
         removed
     }
 
@@ -77,7 +73,6 @@ impl InputText {
         grapheme_count(&self.text)
     }
 
-    #[allow(dead_code)]
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -113,6 +108,18 @@ mod tests {
         assert!(matches!(second, GraphemeCommit::Updated { index: 0, .. }));
         assert_eq!(second.grapheme(), "é");
         assert_eq!(text.as_str(), "é");
+    }
+
+    #[test]
+    fn truncate_graphemes_keeps_prefix() {
+        let mut text = InputText::default();
+        "café x".chars().for_each(|c| {
+            text.append(c);
+        });
+        assert_eq!(text.truncate_graphemes(4), 2);
+        assert_eq!(text.as_str(), "café");
+        assert_eq!(text.truncate_graphemes(9), 0);
+        assert_eq!(text.as_str(), "café");
     }
 
     #[test]

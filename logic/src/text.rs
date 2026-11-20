@@ -64,29 +64,60 @@ pub fn is_whitespace_char(c: char) -> bool {
 
 /// Byte index where the trailing word of `s` starts — what delete-word removes.
 ///
-/// Trailing whitespace goes with the word before it. A word is a run of
-/// [UAX #29](https://unicode.org/reports/tr29/) word segments of the same class:
-/// word-like (contains a letter or digit, so `don't`, `3.14` and `snake_case` stay
-/// whole) or symbols (so `hello,` loses `,` first and `...` goes in one go).
-pub fn last_word_start(s: &str) -> usize {
-    let segments: Vec<(usize, &str)> = s.split_word_bound_indices().collect();
+/// Trailing whitespace goes with the word before it. Without `stop_at_punctuation` a
+/// word is everything back to the previous whitespace, so `"hello").` goes in one go.
+/// With it, a word is a run of [UAX #29](https://unicode.org/reports/tr29/) word-like
+/// segments (containing a letter or digit, so `don't` and `snake_case` stay whole), and
+/// every punctuation grapheme is a word of its own, so `hello).` loses `.`, then `)`.
+/// Numbers are words too: punctuation between digits is split off, so `1999,5` loses
+/// `5` then `,`.
+pub fn last_word_start(s: &str, stop_at_punctuation: bool) -> usize {
+    let segments = word_segments(s);
     let mut i = segments.len();
 
     while i > 0 && is_whitespace_grapheme(segments[i - 1].1) {
         i -= 1;
     }
 
-    if let Some(&(_, last)) = i.checked_sub(1).and_then(|j| segments.get(j)) {
-        let word_like = is_word_like(last);
+    if !stop_at_punctuation {
+        while i > 0 && !is_whitespace_grapheme(segments[i - 1].1) {
+            i -= 1;
+        }
+    } else if let Some(&(start, last)) = i.checked_sub(1).and_then(|j| segments.get(j)) {
+        if !is_word_like(last) {
+            let last_grapheme = last.graphemes(true).next_back().unwrap_or(last);
+            return start + last.len() - last_grapheme.len();
+        }
         while i > 0
             && !is_whitespace_grapheme(segments[i - 1].1)
-            && is_word_like(segments[i - 1].1) == word_like
+            && is_word_like(segments[i - 1].1)
         {
             i -= 1;
         }
     }
 
     segments.get(i).map_or(s.len(), |&(start, _)| start)
+}
+
+/// UAX #29 word segments, with punctuation between digits (`1,000`, `3.14`) split
+/// into its own segment.
+fn word_segments(s: &str) -> Vec<(usize, &str)> {
+    let mut segments = Vec::new();
+    for (start, segment) in s.split_word_bound_indices() {
+        let chars: Vec<(usize, char)> = segment.char_indices().collect();
+        let mut piece_start = 0;
+        for i in 1..chars.len().saturating_sub(1) {
+            let (offset, c) = chars[i];
+            if !c.is_alphanumeric() && chars[i - 1].1.is_numeric() && chars[i + 1].1.is_numeric() {
+                let end = chars[i + 1].0;
+                segments.push((start + piece_start, &segment[piece_start..offset]));
+                segments.push((start + offset, &segment[offset..end]));
+                piece_start = end;
+            }
+        }
+        segments.push((start + piece_start, &segment[piece_start..]));
+    }
+    segments
 }
 
 fn is_word_like(segment: &str) -> bool {
@@ -147,7 +178,21 @@ mod tests {
     }
 
     fn last_word(s: &str) -> &str {
-        &s[last_word_start(s)..]
+        &s[last_word_start(s, true)..]
+    }
+
+    fn last_text_word(s: &str) -> &str {
+        &s[last_word_start(s, false)..]
+    }
+
+    #[test]
+    fn last_text_word_goes_back_to_whitespace() {
+        assert_eq!(last_text_word("say \"hello\")."), "\"hello\").");
+        assert_eq!(last_text_word("hello,"), "hello,");
+        assert_eq!(last_text_word("one two  "), "two  ");
+        assert_eq!(last_text_word("pi 3.14"), "3.14");
+        assert_eq!(last_text_word("   "), "   ");
+        assert_eq!(last_text_word("word"), "word");
     }
 
     #[test]
@@ -168,20 +213,34 @@ mod tests {
     #[test]
     fn last_word_keeps_word_like_segments_whole() {
         assert_eq!(last_word("say don't"), "don't");
-        assert_eq!(last_word("pi 3.14"), "3.14");
         assert_eq!(last_word("a snake_case"), "snake_case");
         assert_eq!(last_word("a café"), "café");
     }
 
     #[test]
-    fn last_word_merges_symbol_runs() {
-        assert_eq!(last_word("wait..."), "...");
-        assert_eq!(last_word("a?!"), "?!");
-        assert_eq!(last_word("x -> "), "-> ");
+    fn last_word_treats_numbers_as_words() {
+        assert_eq!(last_word("in 1999,"), ",");
+        assert_eq!(last_word("1999,5"), "5");
+        assert_eq!(last_word("1999,"), ",");
+        assert_eq!(last_word("pi 3.14"), "14");
+        assert_eq!(last_word("pi 3."), ".");
+        assert_eq!(last_word("1,2,3"), "3");
+        assert_eq!(last_word("v2"), "v2");
+    }
+
+    #[test]
+    fn last_word_stops_at_every_punctuation_grapheme() {
+        assert_eq!(last_word("say \"hello\")."), ".");
+        assert_eq!(last_word("say \"hello\")"), ")");
+        assert_eq!(last_word("say \"hello\""), "\"");
+        assert_eq!(last_word("wait..."), ".");
+        assert_eq!(last_word("a?!"), "!");
+        assert_eq!(last_word("x -> "), "> ");
     }
 
     #[test]
     fn last_word_of_empty_is_empty() {
-        assert_eq!(last_word_start(""), 0);
+        assert_eq!(last_word_start("", true), 0);
+        assert_eq!(last_word_start("", false), 0);
     }
 }

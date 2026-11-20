@@ -7,7 +7,23 @@ macro_rules! inputs {
         vec![$crate::input::Input::DeleteLetter]
     };
     (@single delete_word) => {
-        vec![$crate::input::Input::DeleteWord]
+        inputs!(@delete_word Text, false)
+    };
+    (@single delete_word_punct) => {
+        inputs!(@delete_word Text, true)
+    };
+    (@single delete_word_expected) => {
+        inputs!(@delete_word Expected, false)
+    };
+    (@single delete_word_expected_punct) => {
+        inputs!(@delete_word Expected, true)
+    };
+
+    (@delete_word $mode:ident, $stop:literal) => {
+        vec![$crate::input::Input::DeleteWord($crate::input::DeleteWord {
+            mode: $crate::input::DeleteWordMode::$mode,
+            stop_at_punctuation: $stop,
+        })]
     };
 
     (@literal $s:expr) => {{

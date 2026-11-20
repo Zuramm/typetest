@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use crate::correction::correct_input_naive;
-use crate::input::Input;
+use crate::input::{DeleteWord, Input};
 use crate::metrics::{
     consistency_by_second, consistency_score, wpm_from_timestamps, InputErrorCounts,
 };
@@ -42,8 +42,8 @@ impl TestRunner {
         self.push(Input::DeleteLetter, Instant::now());
     }
 
-    pub fn delete_word(&mut self) {
-        self.push(Input::DeleteWord, Instant::now());
+    pub fn delete_word(&mut self, rule: DeleteWord) {
+        self.push(Input::DeleteWord(rule), Instant::now());
     }
 
     pub fn push(&mut self, input: Input, at: Instant) {
