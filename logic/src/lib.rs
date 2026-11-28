@@ -25,7 +25,7 @@ pub use metrics::{
     wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,
 };
 pub use runner::{
-    require_word_list, word_lines, RequirementError, TestMetrics, TestRequirements, TestRunner,
+    require_word_list, word_lines, RequirementError, TestMetrics, TestOutcome, TestRequirements, TestRunner,
     WordListError,
 };
 pub use settings::{

@@ -73,6 +73,19 @@ impl TestRunner {
     }
 }
 
+/// How a test ended. Decided by the frontend; the runner itself never ends a test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestOutcome {
+    /// The whole text was typed.
+    Done,
+    /// The user quit before finishing.
+    Canceled,
+    /// A difficulty rule ended the test.
+    Failed,
+    /// An I/O error or a panic ended the test.
+    Error,
+}
+
 pub struct TestMetrics {
     pub wpm: f64,
     pub accuracy: f64,

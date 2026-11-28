@@ -11,6 +11,7 @@ use crossterm::event::{self, Event};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::ExecutableCommand;
 use ratatui::backend::CrosstermBackend;
+use logic::TestOutcome;
 use ratatui::Terminal;
 
 use crate::error::TuiError;
@@ -42,12 +43,12 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run(model: Model) -> Result<Model, TuiError> {
+/// Runs the test until it ends, leaving the typed input in `model` on every path.
+pub fn run(model: &mut Model) -> Result<TestOutcome, TuiError> {
     let mut guard = TerminalGuard::new()?;
-    let mut model = model;
 
     loop {
-        guard.terminal.draw(|frame| view(frame, &model))?;
+        guard.terminal.draw(|frame| view(frame, model))?;
 
         if !event::poll(Duration::from_millis(50))? {
             continue;
@@ -57,11 +58,11 @@ pub fn run(model: Model) -> Result<Model, TuiError> {
             continue;
         };
 
-        match update(&mut model, Msg::Key(key)) {
+        match update(model, Msg::Key(key)) {
             Outcome::Continue => {}
-            Outcome::Done => return Ok(model),
-            Outcome::Failed => return Err(TuiError::DifficultyFailed),
-            Outcome::Canceled => return Err(TuiError::Canceled),
+            Outcome::Done => return Ok(TestOutcome::Done),
+            Outcome::Failed => return Ok(TestOutcome::Failed),
+            Outcome::Canceled => return Ok(TestOutcome::Canceled),
         }
     }
 }

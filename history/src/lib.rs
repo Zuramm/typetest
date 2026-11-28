@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use logic::{Difficulty, Input, InputKind, TestMetrics, TestRequirements};
+use logic::{Difficulty, Input, InputKind, TestMetrics, TestOutcome, TestRequirements, TestRunner};
 use rusqlite::{params, Connection, Transaction};
 use thiserror::Error;
 
@@ -42,7 +42,16 @@ pub enum HistoryError {
     RecordKeystrokes(#[source] rusqlite::Error),
 }
 
-/// Everything known about one completed test, handed to [`HistoryStore::record_session`].
+/// Where and how a test was run, the part of a session that doesn't come from the runner.
+pub struct SessionContext<'a> {
+    pub client: &'a str,
+    pub language: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub difficulty: Difficulty,
+    pub started_at_ms: u64,
+}
+
+/// Everything known about one test, however it ended, handed to [`HistoryStore::record_session`].
 ///
 /// `positions`/`kinds` are the frozen per-grapheme verdict from `TestRunner::correction()` at
 /// record time (not re-derived later), so historical sessions keep what the correction
@@ -53,7 +62,9 @@ pub struct SessionData<'a> {
     pub source: Option<&'a str>,
     pub difficulty: Difficulty,
     pub expected: &'a str,
-    pub completed: bool,
+    pub outcome: TestOutcome,
+    /// Error or panic message when `outcome` is [`TestOutcome::Error`].
+    pub error: Option<&'a str>,
     pub metrics: &'a TestMetrics,
     pub requirements: &'a TestRequirements,
     pub met_requirements: bool,
@@ -78,7 +89,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -224,6 +235,18 @@ fn migrate_add_language_source(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// Version 4: adds how a test ended (`outcome`: done / canceled / failed / error) and the
+/// `error` message for errors. Earlier versions only ever saved finished tests, so every
+/// existing row is `done`. `completed` stays, meaning `outcome = 'done'`.
+fn migrate_add_outcome(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "
+        ALTER TABLE sessions ADD COLUMN outcome TEXT NOT NULL DEFAULT 'done';
+        ALTER TABLE sessions ADD COLUMN error   TEXT;
+        ",
+    )
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -242,6 +265,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             0 => migrate_initial_schema(&tx),
             1 => migrate_merge_corrections(&tx),
             2 => migrate_add_language_source(&tx),
+            3 => migrate_add_outcome(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -292,7 +316,39 @@ impl HistoryStore {
         Ok(Self { conn })
     }
 
-    /// Records one completed test.
+    /// Records one test from its runner. Metrics and the per-grapheme verdict are taken
+    /// from `runner` now, see [`SessionData`].
+    pub fn record_test(
+        &mut self,
+        context: &SessionContext,
+        runner: &TestRunner,
+        outcome: TestOutcome,
+        error: Option<&str>,
+        requirements: &TestRequirements,
+        met_requirements: bool,
+    ) -> Result<RecordOutcome, HistoryError> {
+        let (positions, kinds, _, _) = runner.correction();
+        let metrics = runner.metrics();
+        self.record_session(&SessionData {
+            client: context.client,
+            language: context.language,
+            source: context.source,
+            difficulty: context.difficulty,
+            expected: runner.expected(),
+            outcome,
+            error,
+            metrics: &metrics,
+            requirements,
+            met_requirements,
+            started_at_ms: context.started_at_ms,
+            timestamps: runner.timestamps(),
+            inputs: runner.inputs(),
+            positions: &positions,
+            kinds: &kinds,
+        })
+    }
+
+    /// Records one test, however it ended.
     ///
     /// Fails outright (nothing persisted) only if the `sessions` row itself can't be written.
     /// `keystrokes` are attempted in their own SAVEPOINT; if that hits an error partway
@@ -307,14 +363,14 @@ impl HistoryStore {
                 started_at_ms, client, difficulty, expected_text, completed, duration_ms,
                 wpm, accuracy, consistency_raw, consistency,
                 required_min_wpm, required_min_accuracy, required_min_consistency, met_requirements,
-                language, source
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                language, source, outcome, error
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 data.started_at_ms as i64,
                 data.client,
                 difficulty_str(data.difficulty),
                 data.expected,
-                data.completed,
+                data.outcome == TestOutcome::Done,
                 logic::test_duration(data.timestamps).as_millis() as i64,
                 data.metrics.wpm,
                 data.metrics.accuracy,
@@ -326,6 +382,8 @@ impl HistoryStore {
                 data.met_requirements,
                 data.language,
                 data.source,
+                outcome_str(data.outcome),
+                data.error,
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -429,6 +487,15 @@ fn difficulty_str(difficulty: Difficulty) -> &'static str {
     }
 }
 
+fn outcome_str(outcome: TestOutcome) -> &'static str {
+    match outcome {
+        TestOutcome::Done => "done",
+        TestOutcome::Canceled => "canceled",
+        TestOutcome::Failed => "failed",
+        TestOutcome::Error => "error",
+    }
+}
+
 fn correction_kind_str(kind: InputKind) -> &'static str {
     match kind {
         InputKind::Correct => "correct",
@@ -474,7 +541,8 @@ mod tests {
             source: None,
             difficulty: Difficulty::Normal,
             expected: "hi",
-            completed: true,
+            outcome: TestOutcome::Done,
+            error: None,
             metrics,
             requirements,
             met_requirements: true,
@@ -597,6 +665,94 @@ mod tests {
         assert!(met);
         assert_eq!(language.as_deref(), Some("english"));
         assert_eq!(source, None);
+    }
+
+    fn session_outcome(store: &HistoryStore) -> (String, bool, Option<String>) {
+        store
+            .conn
+            .query_row("SELECT outcome, completed, error FROM sessions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn records_done_outcome() {
+        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let metrics = sample_metrics();
+        let requirements = sample_requirements();
+        let data = sample_data(&metrics, &requirements, &[], &[], &[], &[]);
+        let _ = store.record_session(&data).unwrap();
+        assert_eq!(session_outcome(&store), ("done".to_string(), true, None));
+    }
+
+    #[test]
+    fn records_canceled_test_from_runner() {
+        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let mut runner = TestRunner::new("hello");
+        runner.character('h');
+        runner.character('e');
+        let context = SessionContext {
+            client: "tui",
+            language: None,
+            source: None,
+            difficulty: Difficulty::Normal,
+            started_at_ms: 0,
+        };
+
+        let outcome = store
+            .record_test(&context, &runner, TestOutcome::Canceled, None, &sample_requirements(), false)
+            .unwrap();
+        assert!(outcome.keystrokes_error.is_none());
+
+        assert_eq!(session_outcome(&store), ("canceled".to_string(), false, None));
+        let corrections: Vec<_> = keystroke_rows(&store)
+            .into_iter()
+            .map(|(_, kind, character, position, correction, _)| (kind, character, position, correction))
+            .collect();
+        assert_eq!(
+            corrections,
+            vec![
+                ("char".to_string(), Some("h".to_string()), Some(0), Some("correct".to_string())),
+                ("char".to_string(), Some("e".to_string()), Some(1), Some("correct".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn records_error_message() {
+        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let metrics = sample_metrics();
+        let requirements = sample_requirements();
+        let mut data = sample_data(&metrics, &requirements, &[], &[], &[], &[]);
+        data.outcome = TestOutcome::Error;
+        data.error = Some("terminal went away");
+        let _ = store.record_session(&data).unwrap();
+        assert_eq!(
+            session_outcome(&store),
+            ("error".to_string(), false, Some("terminal went away".to_string()))
+        );
+    }
+
+    #[test]
+    fn migrates_v3_sessions_to_done_outcome() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        migrate_initial_schema(&tx).unwrap();
+        migrate_merge_corrections(&tx).unwrap();
+        migrate_add_language_source(&tx).unwrap();
+        tx.pragma_update(None, "user_version", 3).unwrap();
+        tx.commit().unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions VALUES
+                (1, 0, 'cli', 'normal', 'hi', 1, 300, 1, 1, 0, 100, 0, 0, 0, 1, NULL, NULL);",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+        let store = HistoryStore { conn };
+
+        assert_eq!(session_outcome(&store), ("done".to_string(), true, None));
     }
 
     #[test]

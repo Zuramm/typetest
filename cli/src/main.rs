@@ -1,16 +1,18 @@
+use std::any::Any;
 use std::io::{self, Read, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process;
 use std::time::SystemTime;
 
 use clap::{Parser, Subcommand};
 use console::{Style, Term};
-use history::{default_history_path, HistoryStore, SessionData};
+use history::{default_history_path, HistoryStore, SessionContext};
 use logic::{
     correct_input_naive, default_config_path, generator, map_backspace, map_delete_word, map_key,
     output_text, DeleteWordMode, Difficulty, HeaderError, InputCliOverrides, InputKind, InputRules, KeyAction,
     RequirementCliOverrides, RequirementError, SettingsError, SettingsLookup, SettingsToml,
-    HeaderMode, TestMetadata, TestRequirements, TestRunner, TypingState, WordListError,
+    HeaderMode, TestMetadata, TestOutcome, TestRequirements, TestRunner, TypingState, WordListError,
 };
 use thiserror::Error;
 
@@ -104,7 +106,7 @@ impl CliError {
     }
 }
 
-fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError> {
+fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<TestOutcome, CliError> {
     let test = runner.expected().to_owned();
     let test_style = Style::new().magenta();
     let correct_style = Style::new();
@@ -116,7 +118,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
     write!(term, "{RESTORE_CURSOR}")?;
     write!(term, "{SAVE_CURSOR}")?;
 
-    loop {
+    let outcome = loop {
         let mut result_changed = false;
         let state = TypingState {
             expected: &test,
@@ -125,10 +127,10 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
 
         match term.read_key()? {
             console::Key::Escape | console::Key::CtrlC => {
-                return Err(CliError::Canceled);
+                break TestOutcome::Canceled;
             }
             console::Key::Backspace => match map_backspace(rules, &state) {
-                KeyAction::FailTest => return Err(CliError::DifficultyFailed),
+                KeyAction::FailTest => break TestOutcome::Failed,
                 KeyAction::Ignore => {}
                 KeyAction::DeleteWord => {
                     runner.delete_word(rules.delete_word);
@@ -140,7 +142,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
                 }
             },
             console::Key::Char('\u{17}') => match map_delete_word(rules, &state) {
-                KeyAction::FailTest => return Err(CliError::DifficultyFailed),
+                KeyAction::FailTest => break TestOutcome::Failed,
                 KeyAction::Ignore | KeyAction::DeleteWord => {}
                 KeyAction::Accept => {
                     runner.delete_word(rules.delete_word);
@@ -148,7 +150,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
                 }
             },
             console::Key::Char(c) => match map_key(rules, &state, c) {
-                KeyAction::FailTest => return Err(CliError::DifficultyFailed),
+                KeyAction::FailTest => break TestOutcome::Failed,
                 KeyAction::Ignore => {}
                 KeyAction::DeleteWord => {
                     runner.character(c);
@@ -179,10 +181,10 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
                 write!(term, "{}", style.apply_to(text))?;
             }
             if runner.is_done() {
-                break;
+                break TestOutcome::Done;
             }
         }
-    }
+    };
 
     write!(term, "{RESTORE_CURSOR}")?;
     let (positions, corrections, typed, _) = correct_input_naive(&test, runner.inputs());
@@ -198,7 +200,7 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<(), CliError>
 
     write!(term, "\n\n")?;
 
-    Ok(())
+    Ok(outcome)
 }
 
 fn config_long_help() -> &'static str {
@@ -413,47 +415,69 @@ fn run_test_with_requirement(
 ) -> Result<(), CliError> {
     let started_at = SystemTime::now();
     let mut runner = TestRunner::new(test);
-    run_test(&mut runner, &rules)?;
+    let result = panic::catch_unwind(AssertUnwindSafe(|| run_test(&mut runner, &rules)));
+    let (outcome, error) = match &result {
+        Ok(Ok(outcome)) => (*outcome, None),
+        Ok(Err(e)) => (TestOutcome::Error, Some(e.to_string())),
+        Err(payload) => (TestOutcome::Error, Some(panic_message(payload.as_ref()))),
+    };
 
-    let metrics = runner.metrics();
-    print_result(&metrics);
+    if !runner.inputs().is_empty() {
+        let metrics = runner.metrics();
+        print_result(&metrics);
 
-    let check_result = metrics.check(requirements);
+        let check_result = metrics.check(requirements);
 
-    if let Some(store) = history {
-        let (positions, kinds, _, _) = runner.correction();
-        let data = SessionData {
-            client: "cli",
-            language: metadata.language.as_deref(),
-            source: metadata.source.as_deref(),
-            difficulty: rules.difficulty,
-            expected: runner.expected(),
-            completed: runner.is_done(),
-            metrics: &metrics,
-            requirements,
-            met_requirements: check_result.is_ok(),
-            started_at_ms: started_at
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
-            timestamps: runner.timestamps(),
-            inputs: runner.inputs(),
-            positions: &positions,
-            kinds: &kinds,
-        };
-        match store.record_session(&data) {
-            Ok(outcome) => {
-                if let Some(e) = outcome.keystrokes_error {
-                    eprintln!("warning: keystrokes not recorded: {e}");
+        if let Some(store) = history {
+            let context = SessionContext {
+                client: "cli",
+                language: metadata.language.as_deref(),
+                source: metadata.source.as_deref(),
+                difficulty: rules.difficulty,
+                started_at_ms: started_at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+            };
+            let met_requirements = outcome == TestOutcome::Done && check_result.is_ok();
+            match store.record_test(
+                &context,
+                &runner,
+                outcome,
+                error.as_deref(),
+                requirements,
+                met_requirements,
+            ) {
+                Ok(outcome) => {
+                    if let Some(e) = outcome.keystrokes_error {
+                        eprintln!("warning: keystrokes not recorded: {e}");
+                    }
                 }
+                Err(e) => eprintln!("warning: failed to record history: {e}"),
             }
-            Err(e) => eprintln!("warning: failed to record history: {e}"),
+        }
+
+        if outcome == TestOutcome::Done {
+            check_result?;
         }
     }
 
-    check_result?;
+    match result {
+        Err(payload) => panic::resume_unwind(payload),
+        Ok(Err(e)) => Err(e),
+        Ok(Ok(TestOutcome::Done | TestOutcome::Error)) => Ok(()),
+        Ok(Ok(TestOutcome::Canceled)) => Err(CliError::Canceled),
+        Ok(Ok(TestOutcome::Failed)) => Err(CliError::DifficultyFailed),
+    }
+}
 
-    Ok(())
+/// Message of a caught panic, for the history `error` column.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".to_string())
 }
 
 fn print_result(metrics: &logic::TestMetrics) {

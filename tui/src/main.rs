@@ -1,15 +1,17 @@
+use std::any::Any;
 use std::error::Error;
 use std::io::{self, Read};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process;
 use std::time::SystemTime;
 
 use clap::{Parser, Subcommand};
-use history::{default_history_path, HistoryStore, SessionData};
+use history::{default_history_path, HistoryStore, SessionContext};
 use logic::{
     default_config_path, generator, DeleteWordMode, Difficulty, InputCliOverrides,
     RequirementCliOverrides,
-    SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestRequirements,
+    SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestOutcome, TestRequirements,
 };
 
 mod app;
@@ -304,48 +306,71 @@ fn run_test_with_requirement(
     history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
     let started_at = SystemTime::now();
-    let model = app::run(Model::new(test, rules))?;
+    let mut model = Model::new(test, rules);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| app::run(&mut model)));
+    let (outcome, error) = match &result {
+        Ok(Ok(outcome)) => (*outcome, None),
+        Ok(Err(e)) => (TestOutcome::Error, Some(e.to_string())),
+        Err(payload) => (TestOutcome::Error, Some(panic_message(payload.as_ref()))),
+    };
     let runner = model.runner();
-    let metrics = runner.metrics();
 
-    print_result(&metrics);
+    if !runner.inputs().is_empty() {
+        let metrics = runner.metrics();
+        print_result(&metrics);
 
-    let check_result = metrics.check(requirements);
+        let check_result = metrics.check(requirements);
 
-    if let Some(store) = history {
-        let (positions, kinds, _, _) = runner.correction();
-        let data = SessionData {
-            client: "tui",
-            language: metadata.language.as_deref(),
-            source: metadata.source.as_deref(),
-            difficulty: rules.difficulty,
-            expected: runner.expected(),
-            completed: runner.is_done(),
-            metrics: &metrics,
-            requirements,
-            met_requirements: check_result.is_ok(),
-            started_at_ms: started_at
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
-            timestamps: runner.timestamps(),
-            inputs: runner.inputs(),
-            positions: &positions,
-            kinds: &kinds,
-        };
-        match store.record_session(&data) {
-            Ok(outcome) => {
-                if let Some(e) = outcome.keystrokes_error {
-                    print_error("warning: keystrokes not recorded", e);
+        if let Some(store) = history {
+            let context = SessionContext {
+                client: "tui",
+                language: metadata.language.as_deref(),
+                source: metadata.source.as_deref(),
+                difficulty: rules.difficulty,
+                started_at_ms: started_at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+            };
+            let met_requirements = outcome == TestOutcome::Done && check_result.is_ok();
+            match store.record_test(
+                &context,
+                runner,
+                outcome,
+                error.as_deref(),
+                requirements,
+                met_requirements,
+            ) {
+                Ok(outcome) => {
+                    if let Some(e) = outcome.keystrokes_error {
+                        print_error("warning: keystrokes not recorded", e);
+                    }
                 }
+                Err(e) => print_error("warning: failed to record history", e),
             }
-            Err(e) => print_error("warning: failed to record history", e),
+        }
+
+        if outcome == TestOutcome::Done {
+            check_result?;
         }
     }
 
-    check_result?;
+    match result {
+        Err(payload) => panic::resume_unwind(payload),
+        Ok(Err(e)) => Err(e),
+        Ok(Ok(TestOutcome::Done | TestOutcome::Error)) => Ok(()),
+        Ok(Ok(TestOutcome::Canceled)) => Err(TuiError::Canceled),
+        Ok(Ok(TestOutcome::Failed)) => Err(TuiError::DifficultyFailed),
+    }
+}
 
-    Ok(())
+/// Message of a caught panic, for the history `error` column.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".to_string())
 }
 
 fn print_error<T: Error>(msg: &str, error: T) {
