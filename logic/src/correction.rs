@@ -68,7 +68,10 @@ fn delete_word_target(typed: &str, expected_graphemes: &[String], rule: DeleteWo
 ///
 /// Typed and expected text are aligned by whitespace-separated word, then by position
 /// inside the word, so a wrong letter count in an earlier word doesn't shift the target.
-/// Trailing whitespace goes with the word before it.
+/// Trailing whitespace goes with the word before it. With `stop_at_punctuation`, the
+/// typed word (and any typed whitespace after it) is measured against the expected word
+/// and its trailing whitespace, so typed whitespace standing in for expected punctuation
+/// (`80% ` for `80%, `) is deleted on its own.
 fn expected_word_delete_start(
     typed: &str,
     expected_graphemes: &[String],
@@ -88,16 +91,18 @@ fn expected_word_delete_start(
     }
 
     let word_index = words(&typed[..start]).count();
-    let Some(word) = words(expected_graphemes)
-        .enumerate()
-        .take_while(|&(i, _)| i <= word_index)
-        .last()
-        .map(|(_, word)| word)
-    else {
+    let word_starts = word_starts(expected_graphemes);
+    let Some(&word_start) = word_starts.get(word_index).or(word_starts.last()) else {
         return start;
     };
+    let chunk_end = word_starts
+        .iter()
+        .find(|&&i| i > word_start)
+        .copied()
+        .unwrap_or(expected_graphemes.len());
+    let chunk = &expected_graphemes[word_start..chunk_end];
 
-    let prefix: String = word[..(end - start).min(word.len())].concat();
+    let prefix: String = chunk[..(typed.len() - start).min(chunk.len())].concat();
     start + grapheme_count(&prefix[..last_word_start(&prefix, true)])
 }
 
@@ -106,6 +111,16 @@ fn words<S: AsRef<str>>(graphemes: &[S]) -> impl Iterator<Item = &[S]> {
     graphemes
         .split(|g| is_whitespace_grapheme(g.as_ref()))
         .filter(|word| !word.is_empty())
+}
+
+/// Grapheme index where each whitespace-separated word starts.
+fn word_starts<S: AsRef<str>>(graphemes: &[S]) -> Vec<usize> {
+    (0..graphemes.len())
+        .filter(|&i| {
+            !is_whitespace_grapheme(graphemes[i].as_ref())
+                && (i == 0 || is_whitespace_grapheme(graphemes[i - 1].as_ref()))
+        })
+        .collect()
 }
 
 /// Applies one input to the typed text. Returns the committed grapheme for a character.
@@ -646,6 +661,14 @@ mod tests {
                 "",
                 false
             ),
+
+            delete_word_expected_whitespace_for_expected_punctuation: (
+                "80%, x",
+                inputs!["80% ", delete_word_expected_punct],
+                kinds![c c c & - - -],
+                "80%",
+                false
+            ),
         }
 
         #[test]
@@ -948,6 +971,14 @@ mod tests {
                 inputs!["hello ", delete_word_expected],
                 kinds![- - - - - - - - - - -],
                 "",
+                false,
+            ),
+
+            delete_word_expected_whitespace_for_expected_punctuation: (
+                "80%, x",
+                inputs!["80% ", delete_word_expected_punct],
+                kinds![_ _ _ - - -],
+                "80%",
                 false,
             ),
         }
