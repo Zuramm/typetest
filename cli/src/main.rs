@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use clap::{Parser, Subcommand};
 use console::{Style, Term};
-use history::{default_history_path, HistoryStore, SessionContext};
+use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
     correct_input_naive, default_config_path, generator, map_backspace, map_delete_word, map_key,
     output_text, DeleteWordMode, Difficulty, HeaderError, InputCliOverrides, InputKind, InputRules, KeyAction,
@@ -381,6 +381,7 @@ fn run() -> Result<(), CliError> {
         source: cli.source,
     });
 
+    let random_words = cli.generate.as_ref().map(|GeneratorArgs::Random { words }| *words);
     let test = match cli.generate {
         None => {
             if input.is_empty() {
@@ -401,7 +402,13 @@ fn run() -> Result<(), CliError> {
         test
     };
 
-    run_test_with_requirement(&test, &metadata, &requirements, rules, history.as_mut())?;
+    let options = SessionOptions {
+        rules,
+        standardize_typography: settings.text.standardize_typography,
+        header: cli.header,
+        random_words,
+    };
+    run_test_with_requirement(&test, &metadata, &requirements, options, history.as_mut())?;
 
     Ok(())
 }
@@ -410,12 +417,12 @@ fn run_test_with_requirement(
     test: &str,
     metadata: &TestMetadata,
     requirements: &TestRequirements,
-    rules: InputRules,
+    options: SessionOptions,
     history: Option<&mut HistoryStore>,
 ) -> Result<(), CliError> {
     let started_at = SystemTime::now();
     let mut runner = TestRunner::new(test);
-    let result = panic::catch_unwind(AssertUnwindSafe(|| run_test(&mut runner, &rules)));
+    let result = panic::catch_unwind(AssertUnwindSafe(|| run_test(&mut runner, &options.rules)));
     let (outcome, error) = match &result {
         Ok(Ok(outcome)) => (*outcome, None),
         Ok(Err(e)) => (TestOutcome::Error, Some(e.to_string())),
@@ -433,7 +440,7 @@ fn run_test_with_requirement(
                 client: "cli",
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),
-                difficulty: rules.difficulty,
+                options,
                 started_at_ms: started_at
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)

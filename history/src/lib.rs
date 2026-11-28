@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use logic::{Difficulty, Input, InputKind, TestMetrics, TestOutcome, TestRequirements, TestRunner};
+use logic::{
+    DeleteWordMode, Difficulty, HeaderMode, Input, InputKind, InputRules, TestMetrics, TestOutcome,
+    TestRequirements, TestRunner,
+};
 use rusqlite::{params, Connection, Transaction};
 use thiserror::Error;
 
@@ -47,8 +50,18 @@ pub struct SessionContext<'a> {
     pub client: &'a str,
     pub language: Option<&'a str>,
     pub source: Option<&'a str>,
-    pub difficulty: Difficulty,
+    pub options: SessionOptions,
     pub started_at_ms: u64,
+}
+
+/// Every option the test ran with, stored on the session so it can be reproduced.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionOptions {
+    pub rules: InputRules,
+    pub standardize_typography: bool,
+    pub header: HeaderMode,
+    /// Word count of the `random` generator; `None` for verbatim text.
+    pub random_words: Option<usize>,
 }
 
 /// Everything known about one test, however it ended, handed to [`HistoryStore::record_session`].
@@ -56,11 +69,12 @@ pub struct SessionContext<'a> {
 /// `positions`/`kinds` are the frozen per-grapheme verdict from `TestRunner::correction()` at
 /// record time (not re-derived later), so historical sessions keep what the correction
 /// algorithm actually concluded even if that algorithm changes going forward.
+/// `typed_positions` has one entry per input, see [`logic::typed_positions`].
 pub struct SessionData<'a> {
     pub client: &'a str,
     pub language: Option<&'a str>,
     pub source: Option<&'a str>,
-    pub difficulty: Difficulty,
+    pub options: SessionOptions,
     pub expected: &'a str,
     pub outcome: TestOutcome,
     /// Error or panic message when `outcome` is [`TestOutcome::Error`].
@@ -73,6 +87,7 @@ pub struct SessionData<'a> {
     pub inputs: &'a [Input],
     pub positions: &'a [usize],
     pub kinds: &'a [InputKind],
+    pub typed_positions: &'a [usize],
 }
 
 /// What happened when recording the supplementary (non-essential) parts of a session.
@@ -89,7 +104,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -200,7 +215,7 @@ fn migrate_merge_corrections(tx: &Transaction) -> rusqlite::Result<()> {
             } else {
                 corrections.next()
             };
-            insert_keystroke(
+            insert_keystroke_v2(
                 tx,
                 session_id,
                 elapsed_ms,
@@ -247,6 +262,84 @@ fn migrate_add_outcome(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// Inserts one version-2 keystroke row (with `position`). Only for
+/// [`migrate_merge_corrections`], which must keep writing the schema it shipped with.
+fn insert_keystroke_v2(
+    conn: &Connection,
+    session_id: i64,
+    elapsed_ms: i64,
+    kind: &str,
+    character: Option<&str>,
+    correction: Option<(usize, &str)>,
+    expected: &[&str],
+) -> rusqlite::Result<()> {
+    let position = correction.map(|(position, _)| position as i64);
+    let correction_kind = correction.map(|(_, kind)| kind);
+    let expected_grapheme = correction.and_then(|(position, _)| expected.get(position).copied());
+
+    conn.prepare_cached(
+        "INSERT INTO keystrokes (
+            session_id, elapsed_ms, kind, character, position, correction, expected
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?
+    .execute(params![
+        session_id,
+        elapsed_ms,
+        kind,
+        character,
+        position,
+        correction_kind,
+        expected_grapheme,
+    ])?;
+    Ok(())
+}
+
+/// Version 5: stores every session option, and keystroke positions for deletes too.
+///
+/// `sessions` gets the input rules, text options and generator word count. They are NULL for
+/// pre-v5 sessions, whose options were never recorded.
+///
+/// `keystrokes.position` becomes `expected_position` with a new `typed_position` next to it
+/// (the table is rebuilt to keep them adjacent). Both are the grapheme index a keystroke
+/// acted on: where a character landed, or where a delete cut the typed text back to. The
+/// runner has always aligned naively, so old `char` rows get `typed_position = position`;
+/// old delete rows have no recorded position and stay NULL.
+fn migrate_add_options_and_typed_position(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "
+        ALTER TABLE sessions ADD COLUMN delete_word_on_mistake          INTEGER;
+        ALTER TABLE sessions ADD COLUMN delete_word_on_backspace        INTEGER;
+        ALTER TABLE sessions ADD COLUMN delete_word_mode                TEXT;
+        ALTER TABLE sessions ADD COLUMN delete_word_stop_at_punctuation INTEGER;
+        ALTER TABLE sessions ADD COLUMN standardize_typography          INTEGER;
+        ALTER TABLE sessions ADD COLUMN header_mode                     TEXT;
+        ALTER TABLE sessions ADD COLUMN random_words                    INTEGER;
+
+        ALTER TABLE keystrokes RENAME TO keystrokes_v4;
+
+        CREATE TABLE keystrokes (
+            session_id        INTEGER NOT NULL REFERENCES sessions(id),
+            elapsed_ms        INTEGER NOT NULL,
+            kind              TEXT    NOT NULL,
+            character         TEXT,
+            expected_position INTEGER,
+            typed_position    INTEGER,
+            correction        TEXT,
+            expected          TEXT
+        );
+
+        INSERT INTO keystrokes (
+            session_id, elapsed_ms, kind, character,
+            expected_position, typed_position, correction, expected
+        )
+        SELECT session_id, elapsed_ms, kind, character, position, position, correction, expected
+        FROM keystrokes_v4 ORDER BY rowid;
+
+        DROP TABLE keystrokes_v4;
+        ",
+    )
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -266,6 +359,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             1 => migrate_merge_corrections(&tx),
             2 => migrate_add_language_source(&tx),
             3 => migrate_add_outcome(&tx),
+            4 => migrate_add_options_and_typed_position(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -328,12 +422,13 @@ impl HistoryStore {
         met_requirements: bool,
     ) -> Result<RecordOutcome, HistoryError> {
         let (positions, kinds, _, _) = runner.correction();
+        let typed_positions = runner.typed_positions();
         let metrics = runner.metrics();
         self.record_session(&SessionData {
             client: context.client,
             language: context.language,
             source: context.source,
-            difficulty: context.difficulty,
+            options: context.options,
             expected: runner.expected(),
             outcome,
             error,
@@ -345,6 +440,7 @@ impl HistoryStore {
             inputs: runner.inputs(),
             positions: &positions,
             kinds: &kinds,
+            typed_positions: &typed_positions,
         })
     }
 
@@ -363,12 +459,18 @@ impl HistoryStore {
                 started_at_ms, client, difficulty, expected_text, completed, duration_ms,
                 wpm, accuracy, consistency_raw, consistency,
                 required_min_wpm, required_min_accuracy, required_min_consistency, met_requirements,
-                language, source, outcome, error
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                language, source, outcome, error,
+                delete_word_on_mistake, delete_word_on_backspace,
+                delete_word_mode, delete_word_stop_at_punctuation,
+                standardize_typography, header_mode, random_words
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25
+            )",
             params![
                 data.started_at_ms as i64,
                 data.client,
-                difficulty_str(data.difficulty),
+                difficulty_str(data.options.rules.difficulty),
                 data.expected,
                 data.outcome == TestOutcome::Done,
                 logic::test_duration(data.timestamps).as_millis() as i64,
@@ -384,6 +486,13 @@ impl HistoryStore {
                 data.source,
                 outcome_str(data.outcome),
                 data.error,
+                data.options.rules.delete_word_on_mistake,
+                data.options.rules.delete_word_on_backspace,
+                delete_word_mode_str(data.options.rules.delete_word.mode),
+                data.options.rules.delete_word.stop_at_punctuation,
+                data.options.standardize_typography,
+                header_mode_str(data.options.header),
+                data.options.random_words.map(|words| words as i64),
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -410,6 +519,7 @@ fn insert_keystrokes(
     let expected_text = logic::normalize(data.expected);
     let expected = logic::graphemes(&expected_text);
     let mut corrections = data.positions.iter().zip(data.kinds.iter());
+    let mut typed_positions = data.typed_positions.iter().copied();
 
     for (input, &at) in data.inputs.iter().zip(data.timestamps.iter()) {
         let elapsed_ms = first_timestamp
@@ -420,57 +530,67 @@ fn insert_keystrokes(
             Input::DeleteLetter => ("delete_letter", None),
             Input::DeleteWord(_) => ("delete_word", None),
         };
-        let correction = if is_delete_kind(kind) {
-            None
+        let typed_position = typed_positions.next();
+        // Deletes have no correction. The runner aligns naively (`correct_input_naive`),
+        // so where a delete lands in the expected text is its typed position.
+        let (expected_position, correction) = if is_delete_kind(kind) {
+            (typed_position, None)
         } else {
-            corrections
-                .next()
-                .map(|(&position, &kind)| (position, correction_kind_str(kind)))
+            match corrections.next() {
+                Some((&position, &kind)) => (Some(position), Some(correction_kind_str(kind))),
+                None => (None, None),
+            }
         };
 
         insert_keystroke(
             &savepoint,
-            session_id,
-            elapsed_ms,
-            kind,
-            character.as_deref(),
-            correction,
-            &expected,
+            NewKeystroke {
+                session_id,
+                elapsed_ms,
+                kind,
+                character: character.as_deref(),
+                expected_position,
+                typed_position,
+                correction,
+                expected: correction
+                    .and(expected_position)
+                    .and_then(|position| expected.get(position).copied()),
+            },
         )?;
     }
 
     savepoint.commit()
 }
 
-/// Inserts one merged keystroke row. `correction` is `(position, kind)`; `expected` is the
-/// session's normalized expected text split into graphemes, used to fill the `expected`
-/// column from `position`.
-fn insert_keystroke(
-    conn: &Connection,
+/// One `keystrokes` row. `expected` is the grapheme of the normalized expected text at
+/// `expected_position`, only for keystrokes with a correction.
+struct NewKeystroke<'a> {
     session_id: i64,
     elapsed_ms: i64,
-    kind: &str,
-    character: Option<&str>,
-    correction: Option<(usize, &str)>,
-    expected: &[&str],
-) -> rusqlite::Result<()> {
-    let position = correction.map(|(position, _)| position as i64);
-    let correction_kind = correction.map(|(_, kind)| kind);
-    let expected_grapheme = correction.and_then(|(position, _)| expected.get(position).copied());
+    kind: &'a str,
+    character: Option<&'a str>,
+    expected_position: Option<usize>,
+    typed_position: Option<usize>,
+    correction: Option<&'a str>,
+    expected: Option<&'a str>,
+}
 
-    let mut stmt = conn.prepare_cached(
+fn insert_keystroke(conn: &Connection, row: NewKeystroke) -> rusqlite::Result<()> {
+    conn.prepare_cached(
         "INSERT INTO keystrokes (
-            session_id, elapsed_ms, kind, character, position, correction, expected
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-    )?;
-    stmt.execute(params![
-        session_id,
-        elapsed_ms,
-        kind,
-        character,
-        position,
-        correction_kind,
-        expected_grapheme,
+            session_id, elapsed_ms, kind, character,
+            expected_position, typed_position, correction, expected
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        row.session_id,
+        row.elapsed_ms,
+        row.kind,
+        row.character,
+        row.expected_position.map(|position| position as i64),
+        row.typed_position.map(|position| position as i64),
+        row.correction,
+        row.expected,
     ])?;
     Ok(())
 }
@@ -484,6 +604,21 @@ fn difficulty_str(difficulty: Difficulty) -> &'static str {
         Difficulty::Normal => "normal",
         Difficulty::Expert => "expert",
         Difficulty::Master => "master",
+    }
+}
+
+fn delete_word_mode_str(mode: DeleteWordMode) -> &'static str {
+    match mode {
+        DeleteWordMode::Text => "text",
+        DeleteWordMode::Expected => "expected",
+    }
+}
+
+fn header_mode_str(mode: HeaderMode) -> &'static str {
+    match mode {
+        HeaderMode::Never => "never",
+        HeaderMode::Auto => "auto",
+        HeaderMode::Always => "always",
     }
 }
 
@@ -534,12 +669,13 @@ mod tests {
         inputs: &'a [Input],
         positions: &'a [usize],
         kinds: &'a [InputKind],
+        typed_positions: &'a [usize],
     ) -> SessionData<'a> {
         SessionData {
             client: "cli",
             language: Some("english"),
             source: None,
-            difficulty: Difficulty::Normal,
+            options: SessionOptions::default(),
             expected: "hi",
             outcome: TestOutcome::Done,
             error: None,
@@ -551,6 +687,7 @@ mod tests {
             inputs,
             positions,
             kinds,
+            typed_positions,
         }
     }
 
@@ -558,7 +695,8 @@ mod tests {
         store
             .conn
             .prepare(
-                "SELECT elapsed_ms, kind, character, position, correction, expected
+                "SELECT elapsed_ms, kind, character, expected_position, typed_position,
+                        correction, expected
                  FROM keystrokes ORDER BY rowid",
             )
             .unwrap()
@@ -570,6 +708,7 @@ mod tests {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             })
             .unwrap()
@@ -582,23 +721,28 @@ mod tests {
         String,
         Option<String>,
         Option<i64>,
+        Option<i64>,
         Option<String>,
         Option<String>,
     );
 
+    /// `positions` is `(expected_position, typed_position)`, `correction` is
+    /// `(correction, expected)`.
     fn row(
         elapsed_ms: i64,
         kind: &str,
         character: Option<&str>,
-        correction: Option<(i64, &str, Option<&str>)>,
+        positions: (Option<i64>, Option<i64>),
+        correction: Option<(&str, Option<&str>)>,
     ) -> KeystrokeRow {
         (
             elapsed_ms,
             kind.to_string(),
             character.map(str::to_string),
-            correction.map(|(p, _, _)| p),
-            correction.map(|(_, k, _)| k.to_string()),
-            correction.and_then(|(_, _, e)| e.map(str::to_string)),
+            positions.0,
+            positions.1,
+            correction.map(|(k, _)| k.to_string()),
+            correction.and_then(|(_, e)| e.map(str::to_string)),
         )
     }
 
@@ -621,6 +765,7 @@ mod tests {
         ];
         let positions = vec![0usize, 1usize];
         let kinds = vec![InputKind::Correct, InputKind::Incorrect];
+        let typed_positions = vec![0usize, 1, 1, 1];
         let metrics = sample_metrics();
         let requirements = sample_requirements();
         let data = sample_data(
@@ -630,6 +775,7 @@ mod tests {
             &inputs,
             &positions,
             &kinds,
+            &typed_positions,
         );
 
         let outcome = store.record_session(&data).unwrap();
@@ -644,11 +790,11 @@ mod tests {
         assert_eq!(
             keystroke_rows(&store),
             vec![
-                row(0, "char", Some("h"), Some((0, "correct", Some("h")))),
-                row(100, "char", Some("x"), Some((1, "incorrect", Some("i")))),
-                row(250, "delete_letter", None, None),
+                row(0, "char", Some("h"), (Some(0), Some(0)), Some(("correct", Some("h")))),
+                row(100, "char", Some("x"), (Some(1), Some(1)), Some(("incorrect", Some("i")))),
+                row(250, "delete_letter", None, (Some(1), Some(1)), None),
                 // Corrections ran out (caller passed fewer than char keystrokes).
-                row(300, "char", Some("y"), None),
+                row(300, "char", Some("y"), (None, Some(1)), None),
             ]
         );
 
@@ -681,7 +827,7 @@ mod tests {
         let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
         let metrics = sample_metrics();
         let requirements = sample_requirements();
-        let data = sample_data(&metrics, &requirements, &[], &[], &[], &[]);
+        let data = sample_data(&metrics, &requirements, &[], &[], &[], &[], &[]);
         let _ = store.record_session(&data).unwrap();
         assert_eq!(session_outcome(&store), ("done".to_string(), true, None));
     }
@@ -696,7 +842,7 @@ mod tests {
             client: "tui",
             language: None,
             source: None,
-            difficulty: Difficulty::Normal,
+            options: SessionOptions::default(),
             started_at_ms: 0,
         };
 
@@ -708,7 +854,7 @@ mod tests {
         assert_eq!(session_outcome(&store), ("canceled".to_string(), false, None));
         let corrections: Vec<_> = keystroke_rows(&store)
             .into_iter()
-            .map(|(_, kind, character, position, correction, _)| (kind, character, position, correction))
+            .map(|(_, kind, character, position, _, correction, _)| (kind, character, position, correction))
             .collect();
         assert_eq!(
             corrections,
@@ -724,7 +870,7 @@ mod tests {
         let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
         let metrics = sample_metrics();
         let requirements = sample_requirements();
-        let mut data = sample_data(&metrics, &requirements, &[], &[], &[], &[]);
+        let mut data = sample_data(&metrics, &requirements, &[], &[], &[], &[], &[]);
         data.outcome = TestOutcome::Error;
         data.error = Some("terminal went away");
         let _ = store.record_session(&data).unwrap();
@@ -753,6 +899,158 @@ mod tests {
         let store = HistoryStore { conn };
 
         assert_eq!(session_outcome(&store), ("done".to_string(), true, None));
+    }
+
+    type StoredOptions = (
+        String,
+        Option<bool>,
+        Option<bool>,
+        Option<String>,
+        Option<bool>,
+        Option<bool>,
+        Option<String>,
+        Option<i64>,
+    );
+
+    fn session_options(store: &HistoryStore) -> StoredOptions {
+        store
+            .conn
+            .query_row(
+                "SELECT difficulty, delete_word_on_mistake, delete_word_on_backspace,
+                        delete_word_mode, delete_word_stop_at_punctuation,
+                        standardize_typography, header_mode, random_words
+                 FROM sessions",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn records_session_options() {
+        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let metrics = sample_metrics();
+        let requirements = sample_requirements();
+        let mut data = sample_data(&metrics, &requirements, &[], &[], &[], &[], &[]);
+        data.options = SessionOptions {
+            rules: InputRules {
+                difficulty: Difficulty::Expert,
+                delete_word_on_mistake: true,
+                delete_word_on_backspace: false,
+                delete_word: logic::DeleteWord {
+                    mode: DeleteWordMode::Expected,
+                    stop_at_punctuation: true,
+                },
+            },
+            standardize_typography: true,
+            header: HeaderMode::Never,
+            random_words: Some(25),
+        };
+        let _ = store.record_session(&data).unwrap();
+
+        assert_eq!(
+            session_options(&store),
+            (
+                "expert".to_string(),
+                Some(true),
+                Some(false),
+                Some("expected".to_string()),
+                Some(true),
+                Some(true),
+                Some("never".to_string()),
+                Some(25),
+            )
+        );
+    }
+
+    #[test]
+    fn records_delete_word_positions_from_runner() {
+        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let mut runner = TestRunner::new("one two");
+        for c in "one tw".chars() {
+            runner.character(c);
+        }
+        runner.delete_word(logic::DeleteWord::default());
+        runner.character('t');
+        let context = SessionContext {
+            client: "cli",
+            language: None,
+            source: None,
+            options: SessionOptions::default(),
+            started_at_ms: 0,
+        };
+        let _ = store
+            .record_test(&context, &runner, TestOutcome::Canceled, None, &sample_requirements(), false)
+            .unwrap();
+
+        let positions: Vec<_> = keystroke_rows(&store)
+            .into_iter()
+            .map(|(_, kind, _, expected_position, typed_position, _, _)| {
+                (kind, expected_position, typed_position)
+            })
+            .skip(5)
+            .collect();
+        assert_eq!(
+            positions,
+            vec![
+                ("char".to_string(), Some(5), Some(5)),
+                ("delete_word".to_string(), Some(4), Some(4)),
+                ("char".to_string(), Some(4), Some(4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn migrates_v4_keystrokes_to_expected_and_typed_positions() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        migrate_initial_schema(&tx).unwrap();
+        migrate_merge_corrections(&tx).unwrap();
+        migrate_add_language_source(&tx).unwrap();
+        migrate_add_outcome(&tx).unwrap();
+        tx.pragma_update(None, "user_version", 4).unwrap();
+        tx.commit().unwrap();
+        conn.execute_batch(
+            "
+            INSERT INTO sessions VALUES
+                (1, 0, 'cli', 'normal', 'hi', 1, 300, 1, 1, 0, 100, 0, 0, 0, 1, NULL, NULL,
+                 'done', NULL);
+            INSERT INTO keystrokes VALUES
+                (1, 0,   'char', 'h', 0, 'correct', 'h'),
+                (1, 100, 'char', 'x', 1, 'incorrect', 'i'),
+                (1, 200, 'delete_letter', NULL, NULL, NULL, NULL),
+                (1, 300, 'char', 'i', 1, 'correct', 'i');
+            ",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+        let store = HistoryStore { conn };
+
+        assert_eq!(
+            keystroke_rows(&store),
+            vec![
+                row(0, "char", Some("h"), (Some(0), Some(0)), Some(("correct", Some("h")))),
+                row(100, "char", Some("x"), (Some(1), Some(1)), Some(("incorrect", Some("i")))),
+                row(200, "delete_letter", None, (None, None), None),
+                row(300, "char", Some("i"), (Some(1), Some(1)), Some(("correct", Some("i")))),
+            ]
+        );
+        assert_eq!(
+            session_options(&store),
+            ("normal".to_string(), None, None, None, None, None, None, None)
+        );
     }
 
     #[test]
@@ -830,13 +1128,13 @@ mod tests {
         assert_eq!(
             keystroke_rows(&store),
             vec![
-                row(0, "char", Some("h"), Some((0, "correct", Some("h")))),
-                row(100, "char", Some("x"), Some((1, "incorrect", Some("i")))),
-                row(200, "delete_letter", None, None),
-                row(300, "char", Some("i"), Some((1, "correct", Some("i")))),
-                row(400, "char", Some("z"), Some((2, "additional", None))),
+                row(0, "char", Some("h"), (Some(0), Some(0)), Some(("correct", Some("h")))),
+                row(100, "char", Some("x"), (Some(1), Some(1)), Some(("incorrect", Some("i")))),
+                row(200, "delete_letter", None, (None, None), None),
+                row(300, "char", Some("i"), (Some(1), Some(1)), Some(("correct", Some("i")))),
+                row(400, "char", Some("z"), (Some(2), Some(2)), Some(("additional", None))),
                 // Trailing `missed` correction for session 2 has no keystroke and is dropped.
-                row(0, "char", Some("a"), Some((0, "correct", Some("a")))),
+                row(0, "char", Some("a"), (Some(0), Some(0)), Some(("correct", Some("a")))),
             ]
         );
 
@@ -864,6 +1162,7 @@ mod tests {
         let inputs = vec![Input::Character('h')];
         let positions = vec![0usize];
         let kinds = vec![InputKind::Correct];
+        let typed_positions = vec![0usize];
         let metrics = sample_metrics();
         let requirements = sample_requirements();
         let data = sample_data(
@@ -873,6 +1172,7 @@ mod tests {
             &inputs,
             &positions,
             &kinds,
+            &typed_positions,
         );
 
         let outcome = store.record_session(&data).unwrap();

@@ -108,6 +108,41 @@ fn words<S: AsRef<str>>(graphemes: &[S]) -> impl Iterator<Item = &[S]> {
         .filter(|word| !word.is_empty())
 }
 
+/// Applies one input to the typed text. Returns the committed grapheme for a character.
+fn apply_input(
+    text: &mut InputText,
+    input: &Input,
+    expected_graphemes: &[String],
+) -> Option<GraphemeCommit> {
+    match input {
+        Input::Character(c) => Some(text.append(*c)),
+        Input::DeleteLetter => {
+            text.delete_letter();
+            None
+        }
+        Input::DeleteWord(rule) => {
+            let target = delete_word_target(text.as_str(), expected_graphemes, *rule);
+            text.truncate_graphemes(target);
+            None
+        }
+    }
+}
+
+/// Typed grapheme index each input acted on, one per input: where a character landed, or
+/// where a delete cut the typed text back to (its first deleted grapheme, or the text length
+/// if nothing was deleted).
+pub fn typed_positions(expected: &str, inputs: &[Input]) -> Vec<usize> {
+    let mut text = InputText::default();
+    let (_expected, expected_graphemes) = expected_graphemes(expected);
+    inputs
+        .iter()
+        .map(|input| match apply_input(&mut text, input, &expected_graphemes) {
+            Some(commit) => commit.index(),
+            None => text.grapheme_count(),
+        })
+        .collect()
+}
+
 pub fn correct_input_naive(
     expected: &str,
     inputs: &[Input],
@@ -118,24 +153,14 @@ pub fn correct_input_naive(
     let mut kinds = Vec::<InputKind>::new();
 
     for input in inputs {
-        match input {
-            Input::Character(c) => {
-                let commit = text.append(*c);
-                push_correction(
-                    &mut positions,
-                    &mut kinds,
-                    commit.index(),
-                    &commit,
-                    &expected_graphemes,
-                );
-            }
-            Input::DeleteLetter => {
-                text.delete_letter();
-            }
-            Input::DeleteWord(rule) => {
-                let target = delete_word_target(text.as_str(), &expected_graphemes, *rule);
-                text.truncate_graphemes(target);
-            }
+        if let Some(commit) = apply_input(&mut text, input, &expected_graphemes) {
+            push_correction(
+                &mut positions,
+                &mut kinds,
+                commit.index(),
+                &commit,
+                &expected_graphemes,
+            );
         }
     }
 
@@ -441,7 +466,7 @@ mod tests {
     use crate::{inputs, kinds};
     use crate::input::{Input, InputKind};
 
-    use super::{correct_input_naive, correct_input_words, output_text};
+    use super::{correct_input_naive, correct_input_words, output_text, typed_positions};
 
     mod correct_input_naive {
         use super::*;
@@ -948,6 +973,47 @@ mod tests {
             assert_eq!(kinds, vec![InputKind::Correct]);
             assert_eq!(output, "é");
             assert!(done);
+        }
+    }
+
+    mod typed_positions {
+        use super::*;
+
+        #[test]
+        fn characters_land_at_their_typed_index() {
+            assert_eq!(typed_positions("hello", &inputs!["hx"]), vec![0, 1]);
+        }
+
+        #[test]
+        fn delete_letter_points_at_removed_grapheme() {
+            assert_eq!(
+                typed_positions("hello", &inputs!["hx", delete_letter, "e"]),
+                vec![0, 1, 1, 1]
+            );
+        }
+
+        #[test]
+        fn delete_word_points_at_first_deleted_grapheme() {
+            assert_eq!(
+                typed_positions("one two", &inputs!["one tw", delete_word, "t"]),
+                vec![0, 1, 2, 3, 4, 5, 4, 4]
+            );
+        }
+
+        #[test]
+        fn delete_on_empty_text_stays_at_zero() {
+            assert_eq!(
+                typed_positions("hi", &inputs![delete_letter, delete_word]),
+                vec![0, 0]
+            );
+        }
+
+        #[test]
+        fn combining_mark_updates_previous_grapheme() {
+            let mut input = inputs!["e"];
+            input.push(Input::Character('\u{0301}'));
+            input.extend(inputs!["x"]);
+            assert_eq!(typed_positions("éx", &input), vec![0, 0, 1]);
         }
     }
 }

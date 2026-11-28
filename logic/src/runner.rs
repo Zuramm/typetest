@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::correction::correct_input_naive;
+use crate::correction::{correct_input_naive, typed_positions};
 use crate::input::{DeleteWord, Input};
 use crate::metrics::{
     consistency_by_second, consistency_score, wpm_from_timestamps, InputErrorCounts,
@@ -57,6 +57,11 @@ impl TestRunner {
 
     pub fn correction(&self) -> (Vec<usize>, Vec<crate::input::InputKind>, String, bool) {
         correct_input_naive(&self.expected, &self.inputs)
+    }
+
+    /// Typed grapheme index of each input, see [`typed_positions`].
+    pub fn typed_positions(&self) -> Vec<usize> {
+        typed_positions(&self.expected, &self.inputs)
     }
 
     pub fn metrics(&self) -> TestMetrics {

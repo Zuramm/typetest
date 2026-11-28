@@ -7,7 +7,7 @@ use std::process;
 use std::time::SystemTime;
 
 use clap::{Parser, Subcommand};
-use history::{default_history_path, HistoryStore, SessionContext};
+use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
     default_config_path, generator, DeleteWordMode, Difficulty, InputCliOverrides,
     RequirementCliOverrides,
@@ -278,6 +278,7 @@ fn run() -> Result<(), TuiError> {
         source: cli.source,
     });
 
+    let random_words = cli.generate.as_ref().map(|GeneratorArgs::Random { words }| *words);
     let test = match cli.generate {
         None => input.to_owned(),
         Some(GeneratorArgs::Random { words }) => {
@@ -293,7 +294,13 @@ fn run() -> Result<(), TuiError> {
         test
     };
 
-    run_test_with_requirement(&test, &metadata, &requirements, rules, history.as_mut())?;
+    let options = SessionOptions {
+        rules,
+        standardize_typography: settings.text.standardize_typography,
+        header: cli.header,
+        random_words,
+    };
+    run_test_with_requirement(&test, &metadata, &requirements, options, history.as_mut())?;
 
     Ok(())
 }
@@ -302,11 +309,11 @@ fn run_test_with_requirement(
     test: &str,
     metadata: &TestMetadata,
     requirements: &TestRequirements,
-    rules: logic::InputRules,
+    options: SessionOptions,
     history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
     let started_at = SystemTime::now();
-    let mut model = Model::new(test, rules);
+    let mut model = Model::new(test, options.rules);
     let result = panic::catch_unwind(AssertUnwindSafe(|| app::run(&mut model)));
     let (outcome, error) = match &result {
         Ok(Ok(outcome)) => (*outcome, None),
@@ -326,7 +333,7 @@ fn run_test_with_requirement(
                 client: "tui",
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),
-                difficulty: rules.difficulty,
+                options,
                 started_at_ms: started_at
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
