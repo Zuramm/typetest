@@ -15,6 +15,41 @@ pub enum FfiError {
     EmptyFile { path: String },
     #[error("a word list needs more than one word")]
     NotAWordList,
+    #[error("{message}")]
+    Settings { message: String },
+}
+
+/// What the app takes from `config.toml` (the same file the CLI and TUI read).
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct AppSettings {
+    /// Speed of the pace caret; `None` when it is off.
+    pub pace_wpm: Option<f64>,
+}
+
+/// Loads the default `config.toml`; defaults when there is none.
+#[uniffi::export]
+pub fn load_settings() -> Result<AppSettings, FfiError> {
+    let settings = logic::SettingsToml::load(logic::SettingsLookup {
+        config_path: None,
+        skip_file: false,
+    })
+    .map_err(|e| FfiError::Settings {
+        message: error_chain(&e),
+    })?;
+    Ok(AppSettings {
+        pace_wpm: settings.pace_wpm(),
+    })
+}
+
+/// `error: cause: cause`, so a TOML parse error says what is wrong.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    message
 }
 
 /// A test ready to run: its text plus the metadata from the input header.
@@ -109,6 +144,14 @@ pub struct Display {
     pub cursor_utf16: u32,
 }
 
+/// Where the pace caret is, see [`logic::pace_grapheme`]: in front of the grapheme starting at
+/// `cursor_utf16`, plus `fraction` of the way through it.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct Pace {
+    pub cursor_utf16: u32,
+    pub fraction: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct Metrics {
     pub wpm: f64,
@@ -175,6 +218,25 @@ impl Session {
                 .collect(),
             cursor_utf16: cursor_utf16 as u32,
         }
+    }
+
+    /// The pace caret for a typist at `wpm`, now. `None` before the first keystroke.
+    pub fn pace(&self, wpm: f64) -> Option<Pace> {
+        let session = self.lock();
+        let runner = session.runner();
+        let position = logic::pace_grapheme(runner, wpm, std::time::Instant::now())?;
+        // Pace positions are expected-text graphemes; the display text has one per position.
+        let parts = logic::build_display(runner.expected(), runner.inputs());
+        let index = position.floor();
+        let cursor_utf16: usize = logic::graphemes(&parts.text)
+            .iter()
+            .take(index as usize)
+            .map(|g| g.encode_utf16().count())
+            .sum();
+        Some(Pace {
+            cursor_utf16: cursor_utf16 as u32,
+            fraction: position - index,
+        })
     }
 
     /// `None` before the first keystroke, when there is nothing to measure (like the CLI and
@@ -310,6 +372,17 @@ mod tests {
 
         assert_eq!(session.backspace(), Step::Changed);
         assert_eq!(session.display().cursor_utf16, 1);
+    }
+
+    #[test]
+    fn pace_starts_with_first_keystroke() {
+        let session = Session::new("äbc".into());
+        assert_eq!(session.pace(60.0), None);
+        session.key_char("ä".into());
+        let pace = session.pace(60.0).unwrap();
+        // Right after the first keystroke the pace caret is still on the first grapheme.
+        assert_eq!(pace.cursor_utf16, 0);
+        assert!((0.0..0.5).contains(&pace.fraction));
     }
 
     #[test]

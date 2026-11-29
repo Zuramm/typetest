@@ -9,6 +9,8 @@ final class TypingNSView: NSView, NSTextInputClient {
     var onInsert: (String) -> Void = { _ in }
     var onBackspace: () -> Void = {}
     var onDeleteWord: () -> Void = {}
+    /// Current pace caret position, polled every frame; `nil` hides it.
+    var pace: () -> Pace? = { nil }
 
     var display = Display(runs: [], cursorUtf16: 0) {
         didSet {
@@ -25,6 +27,7 @@ final class TypingNSView: NSView, NSTextInputClient {
                 inputContext?.discardMarkedText()
                 rebuildText()
             }
+            paceLink?.isPaused = !isAcceptingInput
             needsDisplay = true
         }
     }
@@ -35,6 +38,8 @@ final class TypingNSView: NSView, NSTextInputClient {
     private let layoutManager = NSLayoutManager()
     private let textContainer = NSTextContainer()
     private var markedText = ""
+    private var paceLink: CADisplayLink?
+    private var currentPace: Pace?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -54,6 +59,24 @@ final class TypingNSView: NSView, NSTextInputClient {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+
+        paceLink?.invalidate()
+        paceLink = nil
+        if window != nil {
+            // Fires once per screen refresh, so the pace caret glides instead of stepping.
+            let link = displayLink(target: self, selector: #selector(paceTick))
+            link.isPaused = !isAcceptingInput
+            link.add(to: .main, forMode: .common)
+            paceLink = link
+        }
+    }
+
+    @objc private func paceTick(_ link: CADisplayLink) {
+        let pace = isAcceptingInput ? pace() : nil
+        if pace != currentPace {
+            currentPace = pace
+            needsDisplay = true
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -142,7 +165,7 @@ final class TypingNSView: NSView, NSTextInputClient {
     /// Where input methods place their candidate window: at the caret, in screen coordinates.
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         guard let window else { return .zero }
-        let rect = convert(caretRect(), to: nil)
+        let rect = convert(caretRect(at: cursorIndex), to: nil)
         return window.convertToScreen(rect)
     }
 
@@ -158,9 +181,20 @@ final class TypingNSView: NSView, NSTextInputClient {
         layoutManager.drawBackground(forGlyphRange: glyphs, at: origin)
         layoutManager.drawGlyphs(forGlyphRange: glyphs, at: origin)
 
+        if isAcceptingInput, let pace = currentPace {
+            var index = Int(pace.cursorUtf16)
+            if index >= Int(display.cursorUtf16) {
+                index += markedText.utf16.count
+            }
+            var rect = caretRect(at: index)
+            rect.origin.x += CGFloat(pace.fraction) * characterWidth
+            NSColor.secondaryLabelColor.setFill()
+            rect.fill()
+        }
+
         if isAcceptingInput {
             NSColor.controlAccentColor.setFill()
-            caretRect().fill()
+            caretRect(at: cursorIndex).fill()
         }
     }
 
@@ -183,12 +217,13 @@ final class TypingNSView: NSView, NSTextInputClient {
         )
     }
 
-    /// Caret position: after the typed text and any marked text.
+    /// Typing caret position: after the typed text and any marked text.
     private var cursorIndex: Int {
         Int(display.cursorUtf16) + markedText.utf16.count
     }
 
-    private func caretRect() -> NSRect {
+    /// A 2pt caret in front of the character at UTF-16 `index`, or after the last one.
+    private func caretRect(at index: Int) -> NSRect {
         let origin = textOrigin
         let length = textStorage.length
         let lineHeight = layoutManager.defaultLineHeight(for: font)
@@ -196,7 +231,7 @@ final class TypingNSView: NSView, NSTextInputClient {
             return NSRect(x: origin.x, y: origin.y, width: 2, height: lineHeight)
         }
 
-        let index = min(cursorIndex, length)
+        let index = min(index, length)
         let x: CGFloat
         let line: NSRect
         if index < length {

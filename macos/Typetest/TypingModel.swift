@@ -21,12 +21,25 @@ final class TypingModel {
     private(set) var metrics: Metrics?
 
     private let arguments: LaunchArguments?
+    /// Speed of the pace caret from `config.toml`; `nil` when it is off.
+    private let paceWpm: Double?
     @ObservationIgnored private var session: Session?
     /// Matches the keyboard layout to `language` while a test runs and the app is in front.
     @ObservationIgnored private var keyboard: KeyboardSwitch?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     init(arguments: Result<LaunchArguments, LaunchError>) {
+        let settings: AppSettings
+        do {
+            settings = try loadSettings()
+        } catch {
+            self.arguments = nil
+            self.paceWpm = nil
+            self.error = Self.message(for: error)
+            return
+        }
+        paceWpm = settings.paceWpm
+
         switch arguments {
         case .success(let arguments):
             self.arguments = arguments
@@ -36,6 +49,12 @@ final class TypingModel {
             self.error = error.message
         }
         observeApp()
+    }
+
+    /// Where the pace caret is right now, while a test runs and it is turned on.
+    func pace() -> Pace? {
+        guard let session, let paceWpm, state == .typing else { return nil }
+        return session.pace(wpm: paceWpm)
     }
 
     /// The layout switch is system-wide, so it only applies while this app is active.
@@ -129,6 +148,8 @@ final class TypingModel {
             return "\(path) is empty"
         case FfiError.NotAWordList:
             return "a word list needs more than one word"
+        case FfiError.Settings(let message):
+            return message
         default:
             return error.localizedDescription
         }

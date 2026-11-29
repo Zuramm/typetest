@@ -50,4 +50,5 @@ You can also open `macos/Typetest.xcodeproj` in Xcode and press Run. The scheme 
 the Rust library and generates the Swift bindings into `macos/Generated`.
 
 In the app, ⌫ deletes a letter, ⌥⌫ or Ctrl-W deletes a word, ⌘R restarts and Esc quits.
-Settings from `config.toml` and history are not used yet.
+From `config.toml` the app reads only the pace caret for now (`[display] pace_caret = 60`, or
+`"requirement"` for the `min_wpm` requirement); other settings and history are not used yet.

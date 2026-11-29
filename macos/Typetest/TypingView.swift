@@ -10,6 +10,7 @@ struct TypingView: NSViewRepresentable {
         view.onInsert = { model.type($0) }
         view.onBackspace = { model.backspace() }
         view.onDeleteWord = { model.deleteWord() }
+        view.pace = { model.pace() }
         return view
     }
 
