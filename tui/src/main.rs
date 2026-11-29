@@ -11,7 +11,7 @@ use history::{default_history_path, HistoryStore, SessionContext, SessionOptions
 use logic::{
     default_config_path, generator, DeleteWordMode, Difficulty, InputCliOverrides,
     RequirementCliOverrides,
-    SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestOutcome, TestRequirements,
+    PaceCaret, SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestOutcome, TestRequirements,
 };
 
 mod app;
@@ -178,6 +178,10 @@ struct Args {
     #[arg(long)]
     standardize_typography: bool,
 
+    /// Show a pace caret moving at this speed: a wpm number, requirement (the --min-wpm value), or off.
+    #[arg(long, value_name = "WPM", value_parser = parse_pace_caret)]
+    pace_caret: Option<PaceCaret>,
+
     /// Parse a `key: value` metadata header at the top of the input: never, auto, or always.
     #[arg(long, value_name = "MODE", value_parser = parse_header_mode, default_value = "auto")]
     header: HeaderMode,
@@ -206,6 +210,10 @@ fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
 
 fn parse_delete_word_mode(s: &str) -> Result<DeleteWordMode, String> {
     DeleteWordMode::parse(s).ok_or_else(|| format!("unknown delete-word mode {s:?} (use text or expected)"))
+}
+
+fn parse_pace_caret(s: &str) -> Result<PaceCaret, String> {
+    PaceCaret::parse(s).ok_or_else(|| format!("invalid pace caret {s:?} (use a wpm number, requirement, or off)"))
 }
 
 fn parse_header_mode(s: &str) -> Result<HeaderMode, String> {
@@ -257,6 +265,7 @@ fn run() -> Result<(), TuiError> {
         delete_word_stop_at_punctuation: cli.delete_word_stop_at_punctuation,
     });
     settings.merge_text(cli.standardize_typography);
+    settings.merge_display(cli.pace_caret);
     let requirements = settings.requirements();
     let rules = settings.input_rules();
 
@@ -305,6 +314,7 @@ fn run() -> Result<(), TuiError> {
         standardize_typography: settings.text.standardize_typography,
         header: cli.header,
         random_words,
+        pace_wpm: settings.pace_wpm(),
     };
     run_test_with_requirement(&test, &metadata, &requirements, options, history.as_mut())?;
 
@@ -319,7 +329,7 @@ fn run_test_with_requirement(
     history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
     let started_at = SystemTime::now();
-    let mut model = Model::new(test, options.rules, metadata.title.clone());
+    let mut model = Model::new(test, options.rules, metadata.title.clone(), options.pace_wpm);
     // Switched for the test only: restored before results print, also on cancel or panic.
     let layout = metadata.language.as_deref().and_then(keyboard::switch_for_language);
     let result = panic::catch_unwind(AssertUnwindSafe(|| app::run(&mut model)));

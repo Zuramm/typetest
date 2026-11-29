@@ -24,9 +24,18 @@ pub fn lines_for_wrap(parts: &DisplayParts, width: u16, style_for_kind: fn(Input
 }
 
 pub fn cursor_position(parts: &DisplayParts, width: u16) -> (u16, u16) {
+    cell_position(parts, width, parts.cursor_grapheme)
+}
+
+/// Cell of the grapheme at `index` in the wrapped text, `None` past its end.
+pub fn grapheme_cell(parts: &DisplayParts, width: u16, index: usize) -> Option<(u16, u16)> {
+    (index < graphemes(&parts.text).len()).then(|| cell_position(parts, width, index))
+}
+
+fn cell_position(parts: &DisplayParts, width: u16, index: usize) -> (u16, u16) {
     let gs = graphemes(&parts.text);
     let line_ranges = wrap_line_ranges(&gs, width, true);
-    cursor_cell(&gs, &line_ranges, parts.cursor_grapheme, width)
+    cursor_cell(&gs, &line_ranges, index, width)
 }
 
 fn line_from_range(
@@ -57,6 +66,9 @@ fn line_from_range(
         Line::from(spans)
     }
 }
+
+/// Background of the cell under the pace caret.
+pub const PACE_STYLE: Style = Style::new().bg(Color::DarkGray);
 
 pub fn style_for_kind(kind: InputKind) -> Style {
     match kind {

@@ -382,6 +382,8 @@ fn run() -> Result<(), CliError> {
         standardize_typography: settings.text.standardize_typography,
         header: cli.header,
         random_words,
+        // The CLI's in-place overlay has no pace caret.
+        pace_wpm: None,
     };
     run_test_with_requirement(&test, &metadata, &requirements, options, history.as_mut())?;
 
