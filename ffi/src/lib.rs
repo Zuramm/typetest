@@ -71,14 +71,34 @@ pub struct Tick {
     pub zone: HitZone,
 }
 
+/// Where the hit error bar's pointer is, see [`logic::Drift`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Drift {
+    /// `-1.0` (early edge) to `1.0` (late edge).
+    pub position: f64,
+    pub offset_ms: f64,
+    /// The offset as shown over the pointer, e.g. `+12ms`.
+    pub label: String,
+}
+
+impl From<logic::Drift> for Drift {
+    fn from(drift: logic::Drift) -> Self {
+        Self {
+            position: drift.position,
+            offset_ms: drift.offset_ms,
+            label: drift.label(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HitBar {
     /// Ticks younger than the requested window, oldest first.
     pub ticks: Vec<Tick>,
-    /// Mean position of the recent ticks, for the drift pointer.
-    pub drift: Option<f64>,
-    /// Mean position of all ticks of the test, for the pointer once it is over.
-    pub average: Option<f64>,
+    /// Mean of the recent ticks, for the pointer while typing.
+    pub drift: Option<Drift>,
+    /// Mean of all ticks of the test, for the pointer once it is over.
+    pub average: Option<Drift>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -334,8 +354,8 @@ impl Session {
             .collect();
         HitBar {
             ticks,
-            drift: logic::drift(&hits),
-            average: logic::average(&hits),
+            drift: logic::drift(&hits).map(Into::into),
+            average: logic::average(&hits).map(Into::into),
         }
     }
 

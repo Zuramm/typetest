@@ -58,6 +58,8 @@ final class TypingNSView: NSView, NSTextInputClient {
     private var currentHitBar: HitBar?
     /// Drift pointer as drawn; eases toward the real drift each frame.
     private var shownDrift: Double?
+    /// The drift's value, shown over the pointer.
+    private var driftLabel: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -98,7 +100,7 @@ final class TypingNSView: NSView, NSTextInputClient {
 
         guard showsHitBar else { return }
         let bar = hitBar()
-        let drift = bar?.drift
+        let drift = bar?.drift?.position
         let easedDrift = drift.map { target in
             shownDrift.map { $0 + (target - $0) * 0.15 } ?? target
         }
@@ -106,6 +108,7 @@ final class TypingNSView: NSView, NSTextInputClient {
         if bar != currentHitBar || !(bar?.ticks.isEmpty ?? true) || easedDrift != shownDrift {
             currentHitBar = bar
             shownDrift = easedDrift
+            driftLabel = bar?.drift?.label
             needsDisplay = true
         }
     }
@@ -236,11 +239,12 @@ final class TypingNSView: NSView, NSTextInputClient {
     // MARK: - Hit error bar
 
     private static let hitBarGap: CGFloat = 28
+    private static let valueHeight: CGFloat = 14
     private static let pointerHeight: CGFloat = 8
     private static let tickHeight: CGFloat = 18
     private static let bandHeight: CGFloat = 6
     private static let labelHeight: CGFloat = 14
-    private static let hitBarHeight = pointerHeight + 2 + tickHeight + 4 + labelHeight
+    private static let hitBarHeight = valueHeight + pointerHeight + 2 + tickHeight + 4 + labelHeight
     private static let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
 
     /// Under the text block, centered, at most 420pt wide.
@@ -259,7 +263,12 @@ final class TypingNSView: NSView, NSTextInputClient {
     private func drawHitBar(in rect: NSRect) {
         // Ticks, marks and the center line share this strip; the zone bands are a thinner pill
         // through its middle.
-        let strip = NSRect(x: rect.minX, y: rect.minY + Self.pointerHeight + 2, width: rect.width, height: Self.tickHeight)
+        let strip = NSRect(
+            x: rect.minX,
+            y: rect.minY + Self.valueHeight + Self.pointerHeight + 2,
+            width: rect.width,
+            height: Self.tickHeight
+        )
         let half = strip.width / 2
         let x = { (position: Double) in strip.midX + CGFloat(position) * half }
         let trackShare = 0.50
@@ -273,12 +282,13 @@ final class TypingNSView: NSView, NSTextInputClient {
             NSBezierPath(roundedRect: band, xRadius: Self.bandHeight / 2, yRadius: Self.bandHeight / 2).fill()
         }
 
-        // Unlabelled marks where the perfect and acceptable zones end.
+        // Small unlabelled marks under the bands, where each zone ends.
         NSColor.secondaryLabelColor.setFill()
-        for share in [0.10, 0.25] {
+        let markY = strip.midY + Self.bandHeight / 2 + 2
+        for share in [0.10, 0.25, 0.50] {
             for side in [-1.0, 1.0] {
-                let markX = x(side * share / trackShare)
-                NSRect(x: markX - 0.5, y: strip.midY - 5, width: 1, height: 10).fill()
+                let markX = min(max(x(side * share / trackShare), strip.minX + 0.5), strip.maxX - 0.5)
+                NSRect(x: markX - 0.5, y: markY, width: 1, height: 4).fill()
             }
         }
 
@@ -290,8 +300,8 @@ final class TypingNSView: NSView, NSTextInputClient {
             let alpha = exp(-3 * tick.ageMs / (Self.tickFade * 1000))
             let bright = color(for: tick.zone).blended(withFraction: 0.35, of: .white) ?? color(for: tick.zone)
             bright.withAlphaComponent(CGFloat(alpha)).setFill()
-            let tickRect = NSRect(x: x(tick.position) - 1.5, y: strip.minY, width: 3, height: strip.height)
-            NSBezierPath(roundedRect: tickRect, xRadius: 1.5, yRadius: 1.5).fill()
+            let tickRect = NSRect(x: x(tick.position) - 0.75, y: strip.minY, width: 1.5, height: strip.height)
+            NSBezierPath(roundedRect: tickRect, xRadius: 0.75, yRadius: 0.75).fill()
         }
 
         if let drift = shownDrift {
@@ -303,6 +313,10 @@ final class TypingNSView: NSView, NSTextInputClient {
             pointer.close()
             NSColor.labelColor.setFill()
             pointer.fill()
+
+            if let label = driftLabel {
+                drawValue(label, centeredAt: tip.x, top: rect.minY, within: rect)
+            }
         }
 
         let labelY = strip.maxY + 4
@@ -311,6 +325,17 @@ final class TypingNSView: NSView, NSTextInputClient {
             drawLabel(labels.early, at: NSPoint(x: strip.minX, y: labelY), alignment: .left)
             drawLabel(labels.late, at: NSPoint(x: strip.maxX, y: labelY), alignment: .right)
         }
+    }
+
+    /// The drift's value over the pointer, kept inside the bar at its edges.
+    private func drawValue(_ text: String, centeredAt x: CGFloat, top: CGFloat, within rect: NSRect) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Self.labelFont,
+            .foregroundColor: NSColor.labelColor,
+        ]
+        let size = (text as NSString).size(withAttributes: attributes)
+        let left = min(max(x - size.width / 2, rect.minX), rect.maxX - size.width)
+        (text as NSString).draw(at: NSPoint(x: left, y: top), withAttributes: attributes)
     }
 
     private func drawLabel(_ text: String, at point: NSPoint, alignment: NSTextAlignment) {
