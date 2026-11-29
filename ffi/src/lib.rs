@@ -164,13 +164,20 @@ impl Session {
         }
     }
 
-    pub fn metrics(&self) -> Metrics {
-        let metrics = self.lock().runner().metrics();
-        Metrics {
+    /// `None` before the first keystroke, when there is nothing to measure (like the CLI and
+    /// TUI, which print no result then).
+    pub fn metrics(&self) -> Option<Metrics> {
+        let session = self.lock();
+        let runner = session.runner();
+        if runner.inputs().is_empty() {
+            return None;
+        }
+        let metrics = runner.metrics();
+        Some(Metrics {
             wpm: metrics.wpm,
             accuracy: metrics.accuracy,
             consistency: metrics.consistency,
-        }
+        })
     }
 }
 
@@ -245,7 +252,9 @@ mod tests {
     #[test]
     fn key_char_feeds_every_character_and_stops_when_done() {
         let session = Session::new("ab".into());
+        assert_eq!(session.metrics(), None);
         assert_eq!(session.key_char("abc".into()), Step::Done);
         assert_eq!(session.display().cursor_utf16, 2);
+        assert_eq!(session.metrics().unwrap().accuracy, 1.0);
     }
 }
