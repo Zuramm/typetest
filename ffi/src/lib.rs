@@ -201,6 +201,40 @@ impl Session {
     }
 }
 
+/// Keeps the keyboard layout matched to a test's language while the frontend wants it, see
+/// the `keyboard` crate: `activate` selects the best enabled layout (keeping the current one if
+/// it fits, doing nothing if none does), `deactivate` restores the previous layout.
+#[derive(uniffi::Object)]
+pub struct KeyboardSwitch {
+    language: Option<String>,
+    guard: Mutex<Option<keyboard::LayoutGuard>>,
+}
+
+#[uniffi::export]
+impl KeyboardSwitch {
+    #[uniffi::constructor]
+    pub fn new(language: Option<String>) -> Self {
+        Self {
+            language,
+            guard: Mutex::new(None),
+        }
+    }
+
+    /// Selects the layout for the language. Repeated calls while active do nothing.
+    pub fn activate(&self) {
+        let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = self.language.as_deref().and_then(keyboard::switch_for_language);
+        }
+    }
+
+    /// Restores the layout from before `activate`, unless the user changed it in between.
+    pub fn deactivate(&self) {
+        let guard = self.guard.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(guard);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

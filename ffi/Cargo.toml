@@ -13,6 +13,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
+keyboard = { version = "0.1.0", path = "../keyboard" }
 logic = { version = "0.1.0", path = "../logic" }
 rand = "0.9.2"
 thiserror = "2.0.16"

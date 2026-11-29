@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 /// The app's state around one `Session` from Rust. All typing rules live in Rust; this only
@@ -22,6 +22,9 @@ final class TypingModel {
 
     private let arguments: LaunchArguments?
     @ObservationIgnored private var session: Session?
+    /// Matches the keyboard layout to `language` while a test runs and the app is in front.
+    @ObservationIgnored private var keyboard: KeyboardSwitch?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     init(arguments: Result<LaunchArguments, LaunchError>) {
         switch arguments {
@@ -31,6 +34,31 @@ final class TypingModel {
         case .failure(let error):
             self.arguments = nil
             self.error = error.message
+        }
+        observeApp()
+    }
+
+    /// The layout switch is system-wide, so it only applies while this app is active.
+    private func observeApp() {
+        let center = NotificationCenter.default
+        let on = { (name: Notification.Name, action: @escaping (TypingModel) -> Void) in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                if let self { action(self) }
+            }
+        }
+        observers = [
+            on(NSApplication.didBecomeActiveNotification) { $0.updateKeyboard() },
+            on(NSApplication.didResignActiveNotification) { $0.keyboard?.deactivate() },
+            on(NSApplication.willTerminateNotification) { $0.keyboard?.deactivate() },
+        ]
+    }
+
+    private func updateKeyboard() {
+        // `NSApp` is still nil while the first test is prepared during launch.
+        if state == .typing && NSApp?.isActive == true {
+            keyboard?.activate()
+        } else {
+            keyboard?.deactivate()
         }
     }
 
@@ -47,10 +75,15 @@ final class TypingModel {
             state = .typing
             metrics = nil
             error = nil
+            keyboard?.deactivate()
+            keyboard = KeyboardSwitch(language: test.language)
         } catch {
             session = nil
             self.error = Self.message(for: error)
+            keyboard?.deactivate()
+            keyboard = nil
         }
+        updateKeyboard()
     }
 
     func type(_ text: String) {
@@ -85,6 +118,7 @@ final class TypingModel {
     private func finish(_ state: State, _ session: Session) {
         metrics = session.metrics()
         self.state = state
+        updateKeyboard()
     }
 
     private static func message(for error: Error) -> String {

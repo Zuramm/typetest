@@ -23,4 +23,6 @@ xcodebuild -quiet \
     -derivedDataPath "$repo/target/xcode" \
     build
 
-exec "$repo/target/xcode/Build/Products/Debug/Typetest.app/Contents/MacOS/Typetest" "$file" "$@"
+# Through LaunchServices so the app comes to the front like a normal launch; a binary started
+# directly from a terminal stays behind it. -W waits until the app quits, -n starts a new one.
+exec open -W -n "$repo/target/xcode/Build/Products/Debug/Typetest.app" --args "$file" "$@"

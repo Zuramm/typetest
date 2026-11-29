@@ -225,7 +225,11 @@
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/ffi";
 				MARKETING_VERSION = 0.1.0;
 				CURRENT_PROJECT_VERSION = 1;
-				OTHER_LDFLAGS = "-ltypetest_ffi";
+				OTHER_LDFLAGS = (
+					"-ltypetest_ffi",
+					"-framework",
+					Carbon,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.typetest.Typetest;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Typetest/Bridging-Header.h";
@@ -249,7 +253,11 @@
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../target/ffi";
 				MARKETING_VERSION = 0.1.0;
 				CURRENT_PROJECT_VERSION = 1;
-				OTHER_LDFLAGS = "-ltypetest_ffi";
+				OTHER_LDFLAGS = (
+					"-ltypetest_ffi",
+					"-framework",
+					Carbon,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.typetest.Typetest;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Typetest/Bridging-Header.h";
