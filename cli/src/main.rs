@@ -382,8 +382,9 @@ fn run() -> Result<(), CliError> {
         standardize_typography: settings.text.standardize_typography,
         header: cli.header,
         random_words,
-        // The CLI's in-place overlay has no pace caret.
+        // The CLI's in-place overlay has no pace caret or hit error bar.
         pace_wpm: None,
+        hit_reference: None,
     };
     run_test_with_requirement(&test, &metadata, &requirements, options, history.as_mut())?;
 

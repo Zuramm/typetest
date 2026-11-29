@@ -1,4 +1,5 @@
 pub mod display;
+pub mod hit_bar;
 pub mod model;
 pub mod msg;
 pub mod update;
@@ -50,7 +51,8 @@ pub fn run(model: &mut Model) -> Result<TestOutcome, TuiError> {
     loop {
         guard.terminal.draw(|frame| view(frame, model, Instant::now()))?;
 
-        if !event::poll(Duration::from_millis(50))? {
+        // About 30 frames a second, so the pace caret and hit error bar move while you pause.
+        if !event::poll(Duration::from_millis(33))? {
             continue;
         }
 

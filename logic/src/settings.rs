@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::input::{DeleteWord, DeleteWordMode};
 use crate::input_policy::{Difficulty, InputRules};
 use crate::pace::PaceCaret;
+use crate::timing::{HitErrorBar, HitReference};
 use crate::runner::TestRequirements;
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -59,6 +60,8 @@ pub struct TextSection {
 pub struct DisplaySection {
     #[serde(default)]
     pub pace_caret: PaceCaret,
+    #[serde(default)]
+    pub hit_error_bar: HitErrorBar,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -215,10 +218,18 @@ impl SettingsToml {
         }
     }
 
-    pub fn merge_display(&mut self, pace_caret: Option<PaceCaret>) {
+    pub fn merge_display(&mut self, pace_caret: Option<PaceCaret>, hit_error_bar: Option<HitErrorBar>) {
         if let Some(pace_caret) = pace_caret {
             self.display.pace_caret = pace_caret;
         }
+        if let Some(hit_error_bar) = hit_error_bar {
+            self.display.hit_error_bar = hit_error_bar;
+        }
+    }
+
+    /// What the hit error bar measures against; `None` when it is off.
+    pub fn hit_reference(&self) -> Option<HitReference> {
+        self.display.hit_error_bar.reference(self.pace_wpm())
     }
 
     /// Speed of the pace caret, resolved against the requirements; `None` when it is off.
@@ -309,13 +320,28 @@ min_wpm = 60
         let mut settings =
             parse("[display]\npace_caret = \"requirement\"\n[requirements]\nmin_wpm = 40.0");
         assert_eq!(settings.pace_wpm(), Some(40.0));
-        settings.merge_display(Some(PaceCaret::Off));
+        settings.merge_display(Some(PaceCaret::Off), None);
         assert_eq!(settings.pace_wpm(), None);
-        settings.merge_display(None);
+        settings.merge_display(None, None);
         assert_eq!(settings.pace_wpm(), None);
 
         assert!(toml::from_str::<SettingsToml>("[display]\npace_caret = \"fast\"").is_err());
         assert!(toml::from_str::<SettingsToml>("[display]\npace_caret = -3").is_err());
+    }
+
+    #[test]
+    fn hit_error_bar_uses_pace_caret_for_cadence() {
+        let parse = |toml: &str| toml::from_str::<SettingsToml>(toml).unwrap();
+        assert_eq!(SettingsToml::default().hit_reference(), None);
+        assert_eq!(parse("[display]\nhit_error_bar = \"on\"").hit_reference(), Some(HitReference::Core));
+        assert_eq!(
+            parse("[display]\nhit_error_bar = \"on\"\npace_caret = 60").hit_reference(),
+            Some(HitReference::Cadence { target_ms: 200.0 })
+        );
+        let mut settings = parse("[display]\nhit_error_bar = \"core\"\npace_caret = 60");
+        assert_eq!(settings.hit_reference(), Some(HitReference::Core));
+        settings.merge_display(None, Some(HitErrorBar::Off));
+        assert_eq!(settings.hit_reference(), None);
     }
 
     #[test]

@@ -1,0 +1,149 @@
+//! The hit error bar: two rows under the text, a drift pointer above a track whose middle is a
+//! keystroke exactly on time. Early keystrokes tick to the left, late ones to the right, and
+//! each tick fades out so the rhythm can be read peripherally.
+
+use std::time::{Duration, Instant};
+
+use logic::{Hit, HitZone, ACCEPTABLE_SHARE, PERFECT_SHARE, TRACK_SHARE};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Style};
+
+/// Odd, so there is a middle column for 0 ms.
+pub const WIDTH: u16 = 41;
+pub const HEIGHT: u16 = 2;
+const HALF: i32 = (WIDTH as i32 - 1) / 2;
+const FADE: Duration = Duration::from_millis(1500);
+
+const PERFECT: (u8, u8, u8) = (80, 160, 255);
+const ACCEPTABLE: (u8, u8, u8) = (90, 200, 110);
+const OFF_BEAT: (u8, u8, u8) = (230, 170, 60);
+const FADED: (u8, u8, u8) = (60, 60, 60);
+
+/// Column of a track position (`-1.0..=1.0`), 0-based from the left edge.
+fn column(position: f64) -> u16 {
+    (HALF + (position * HALF as f64).round() as i32).clamp(0, WIDTH as i32 - 1) as u16
+}
+
+fn zone_at(column: u16) -> HitZone {
+    let share = (column as i32 - HALF).abs() as f64 / HALF as f64 * TRACK_SHARE;
+    if share <= PERFECT_SHARE {
+        HitZone::Perfect
+    } else if share <= ACCEPTABLE_SHARE {
+        HitZone::Acceptable
+    } else {
+        HitZone::OffBeat
+    }
+}
+
+fn zone_rgb(zone: HitZone) -> (u8, u8, u8) {
+    match zone {
+        HitZone::Perfect => PERFECT,
+        HitZone::Acceptable => ACCEPTABLE,
+        HitZone::OffBeat => OFF_BEAT,
+    }
+}
+
+fn mix(from: (u8, u8, u8), to: (u8, u8, u8), t: f64) -> Color {
+    let lerp = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t).round() as u8;
+    Color::Rgb(lerp(from.0, to.0), lerp(from.1, to.1), lerp(from.2, to.2))
+}
+
+/// Draws into `area`, which must be [`WIDTH`]×[`HEIGHT`].
+pub fn render(buffer: &mut Buffer, area: Rect, hits: &[Hit], drift: Option<f64>, now: Instant) {
+    let track_y = area.y + 1;
+    for col in 0..WIDTH {
+        let (symbol, color) = if col as i32 == HALF {
+            ("┼", Color::White)
+        } else {
+            ("─", mix(zone_rgb(zone_at(col)), FADED, 0.6))
+        };
+        set(buffer, area.x + col, track_y, symbol, color);
+    }
+
+    // Oldest first, so a newer tick on the same column wins.
+    for hit in hits {
+        let age = now.saturating_duration_since(hit.at);
+        if age >= FADE {
+            continue;
+        }
+        let t = age.as_secs_f64() / FADE.as_secs_f64();
+        let symbol = if t < 1.0 / 3.0 {
+            "┃"
+        } else if t < 2.0 / 3.0 {
+            "│"
+        } else {
+            "┆"
+        };
+        set(buffer, area.x + column(hit.position), track_y, symbol, mix(zone_rgb(hit.zone), FADED, t));
+    }
+
+    if let Some(drift) = drift {
+        set(buffer, area.x + column(drift), area.y, "▼", Color::White);
+    }
+}
+
+fn set(buffer: &mut Buffer, x: u16, y: u16, symbol: &str, color: Color) {
+    if let Some(cell) = buffer.cell_mut(Position::new(x, y)) {
+        cell.set_symbol(symbol).set_style(Style::new().fg(color));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(at: Instant, position: f64, zone: HitZone) -> Hit {
+        Hit {
+            at,
+            offset_ms: 0.0,
+            position,
+            zone,
+        }
+    }
+
+    fn rows(hits: &[Hit], drift: Option<f64>, now: Instant) -> Vec<String> {
+        let area = Rect::new(0, 0, WIDTH, HEIGHT);
+        let mut buffer = Buffer::empty(area);
+        render(&mut buffer, area, hits, drift, now);
+        (0..HEIGHT)
+            .map(|y| (0..WIDTH).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn ticks_land_by_position_and_decay() {
+        let now = Instant::now();
+        let hits = [
+            hit(now - Duration::from_millis(1200), -1.0, HitZone::OffBeat),
+            hit(now - Duration::from_millis(600), 0.5, HitZone::Acceptable),
+            hit(now, 0.0, HitZone::Perfect),
+            hit(now - Duration::from_secs(3), 1.0, HitZone::OffBeat),
+        ];
+        let rows = rows(&hits, Some(0.25), now);
+        let track: Vec<char> = rows[1].chars().collect();
+        assert_eq!(track[0], '┆');
+        assert_eq!(track[30], '│');
+        assert_eq!(track[20], '┃');
+        // Faded out completely: the track shows through.
+        assert_eq!(track[40], '─');
+        assert_eq!(rows[0].chars().position(|c| c == '▼'), Some(25));
+    }
+
+    #[test]
+    fn empty_bar_shows_track_and_center() {
+        let rows = rows(&[], None, Instant::now());
+        assert_eq!(rows[0].trim(), "");
+        assert_eq!(rows[1], format!("{}┼{}", "─".repeat(20), "─".repeat(20)));
+    }
+
+    #[test]
+    fn zones_widen_from_center() {
+        assert_eq!(zone_at(20), HitZone::Perfect);
+        assert_eq!(zone_at(24), HitZone::Perfect);
+        assert_eq!(zone_at(25), HitZone::Acceptable);
+        assert_eq!(zone_at(30), HitZone::Acceptable);
+        assert_eq!(zone_at(31), HitZone::OffBeat);
+        assert_eq!(zone_at(0), HitZone::OffBeat);
+    }
+}
