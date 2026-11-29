@@ -19,13 +19,16 @@
 //! - `random(words, n)` and `permutate(words, combination, repetition)` build test texts like
 //!   the `random` generator.
 //! - `state()` returns a table that is saved for the profile and comes back next time.
+//! - `weighted_random(items, weights, n)` picks `n` items (with repeats) by weight, and
+//!   `shuffle(list)` returns the list in random order.
+//! - `history` answers questions about past tests without SQL, see [`history`]: `path`,
+//!   `day_start(hour)`, `sessions{...}`, `summary{...}` and `bigrams{...}`.
 //! - `query(sql, ...)` runs a read-only query on the history database and returns its rows.
-//! - `history_path()` is the history database's path, e.g. for generators that read it.
+//! - `history_path()` is the history database's path, the same as `history.path`.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use logic::{
     DeleteWordMode, Difficulty, HeaderMode, HitErrorBar, PaceCaret, ProfileSection, SettingsToml,
@@ -36,6 +39,8 @@ use mlua::thread::ThreadStatus;
 use mlua::{Lua, LuaSerdeExt, Table, Thread, Value, Variadic};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+mod history;
 
 #[derive(Debug, Error)]
 pub enum ProfileError {
@@ -478,22 +483,36 @@ fn api(lua: &Lua, cwd: &Path, history_path: &Path) -> mlua::Result<Table> {
         lua.create_function(move |_, ()| Ok(history.display().to_string()))?,
     )?;
 
-    let history = history_path.to_owned();
-    let connection: Arc<Mutex<Option<rusqlite::Connection>>> = Arc::new(Mutex::new(None));
+    let database = history::Database::new(history_path);
+    let db = database.clone();
     typetest.set(
         "query",
         lua.create_function(move |lua, (sql, params): (String, Variadic<Value>)| {
-            let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
-            if connection.is_none() {
-                let opened = rusqlite::Connection::open_with_flags(
-                    &history,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .map_err(|e| mlua::Error::runtime(format!("failed to open {}: {e}", history.display())))?;
-                *connection = Some(opened);
+            db.with(|connection| query(lua, connection, &sql, &params).map_err(|e| format!("query failed: {e}")))
+        })?,
+    )?;
+    typetest.set("history", history::table(lua, &database)?)?;
+
+    typetest.set(
+        "weighted_random",
+        lua.create_function(|_, (items, weights, count): (Vec<Value>, Vec<f64>, usize)| {
+            use rand::distr::{weighted::WeightedIndex, Distribution};
+            if items.len() != weights.len() {
+                return Err(mlua::Error::runtime("weighted_random needs as many weights as items"));
             }
-            query(lua, connection.as_ref().expect("opened above"), &sql, &params)
-                .map_err(|e| mlua::Error::runtime(format!("query failed: {e}")))
+            let index = WeightedIndex::new(&weights)
+                .map_err(|e| mlua::Error::runtime(format!("weighted_random: {e}")))?;
+            let mut rng = rand::rng();
+            Ok((0..count).map(|_| items[index.sample(&mut rng)].clone()).collect::<Vec<_>>())
+        })?,
+    )?;
+
+    typetest.set(
+        "shuffle",
+        lua.create_function(|_, mut items: Vec<Value>| {
+            use rand::seq::SliceRandom;
+            items.shuffle(&mut rand::rng());
+            Ok(items)
         })?,
     )?;
 
@@ -694,6 +713,40 @@ mod tests {
         );
         let mut profile = load(&dir, &script_entry("p.lua"));
         assert_eq!(expect_test(profile.next(&SettingsToml::default(), None)).text, "2 70.0");
+    }
+
+    #[test]
+    fn history_helpers_and_weighted_random() {
+        let dir = Dir::new("history");
+        let db = rusqlite::Connection::open(dir.0.join("history.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions (
+                id INTEGER PRIMARY KEY, started_at_ms INTEGER, duration_ms INTEGER, wpm REAL,
+                accuracy REAL, consistency REAL, outcome TEXT, completed INTEGER,
+                met_requirements INTEGER, client TEXT, profile TEXT, title TEXT, language TEXT,
+                source TEXT, difficulty TEXT, expected_text TEXT
+            );
+            INSERT INTO sessions VALUES
+                (1, 4102444800000, 120000, 61, 0.97, 80, 'done', 1, 1, 'tui', 'p', NULL, NULL, NULL, 'normal', 'x');",
+        )
+        .unwrap();
+        drop(db);
+        dir.write(
+            "p.lua",
+            r#"
+            local h = typetest.history
+            local today = h.summary{ since = h.day_start(4), completed = true }
+            local last = h.sessions{ limit = 1 }[1]
+            local picks = typetest.weighted_random({ "a", "b" }, { 0, 1 }, 3)
+            assert(h.path == typetest.history_path())
+            assert(#typetest.shuffle({ 1, 2, 3 }) == 3)
+            typetest.run{ text = today.tests .. " " .. today.minutes .. " " .. last.wpm .. " "
+                .. last.profile .. " " .. table.concat(picks) }
+            "#,
+        );
+        let mut profile = load(&dir, &script_entry("p.lua"));
+        // The session is in 2100, so it counts as today.
+        assert_eq!(expect_test(profile.next(&SettingsToml::default(), None)).text, "1 2.0 61.0 p bbb");
     }
 
     #[test]
