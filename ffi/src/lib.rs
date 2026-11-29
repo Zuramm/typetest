@@ -101,6 +101,27 @@ pub struct HitBar {
     pub average: Option<Drift>,
 }
 
+/// One standard deviation around the mean of a test's hits, see [`logic::Spread`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Spread {
+    pub mean_position: f64,
+    pub std_position: f64,
+    pub std_ms: f64,
+    /// The standard deviation as shown next to its bracket, e.g. `σ 23ms`.
+    pub label: String,
+}
+
+/// Everything for the end-of-test heatmap that replaces the hit error bar.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HitSummary {
+    /// Kernel density at evenly spaced points from the early to the late edge, highest `1.0`.
+    pub density: Vec<f64>,
+    /// Track position of every hit, for a tick each.
+    pub positions: Vec<f64>,
+    pub average: Option<Drift>,
+    pub spread: Option<Spread>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HitEdgeLabels {
     pub early: String,
@@ -359,6 +380,25 @@ impl Session {
         }
     }
 
+    /// The whole test's hits for the end-of-test heatmap, its density sampled at `samples`
+    /// points with about the detail of the terminal heatmap.
+    pub fn hit_summary(&self, reference: HitReference, samples: u32) -> HitSummary {
+        let session = self.lock();
+        let runner = session.runner();
+        let hits = logic::hits(runner.timestamps(), runner.inputs(), reference.into());
+        HitSummary {
+            density: logic::density(&hits, samples as usize, logic::DENSITY_BANDWIDTH),
+            positions: hits.iter().map(|hit| hit.position).collect(),
+            average: logic::average(&hits).map(Into::into),
+            spread: logic::spread(&hits).map(|spread| Spread {
+                mean_position: spread.mean_position,
+                std_position: spread.std_position,
+                std_ms: spread.std_ms,
+                label: spread.label(),
+            }),
+        }
+    }
+
     /// `None` before the first keystroke, when there is nothing to measure (like the CLI and
     /// TUI, which print no result then).
     pub fn metrics(&self) -> Option<Metrics> {
@@ -516,6 +556,17 @@ mod tests {
         assert!(bar.drift.is_some());
         assert_eq!(bar.average, bar.drift);
         assert_eq!(session.hit_bar(HitReference::Core, 0.0).ticks, vec![]);
+    }
+
+    #[test]
+    fn hit_summary_has_density_ticks_and_spread() {
+        let session = Session::new("abcde".into());
+        assert!(session.hit_summary(HitReference::Core, 50).density.is_empty());
+        session.key_char("abcd".into());
+        let summary = session.hit_summary(HitReference::Core, 50);
+        assert_eq!(summary.density.len(), 50);
+        assert_eq!(summary.positions.len(), 2);
+        assert!(summary.spread.is_some());
     }
 
     #[test]

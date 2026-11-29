@@ -23,6 +23,16 @@ final class TypingNSView: NSView, NSTextInputClient {
     var hitEdgeLabels: HitEdgeLabels? {
         didSet { needsDisplay = true }
     }
+    /// The finished test's timing; while set, a heatmap replaces the live bar.
+    var hitSummary: HitSummary? {
+        didSet {
+            guard hitSummary != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
+    /// Density samples across the heatmap: one per 2pt at its widest.
+    static let heatmapSamples: UInt32 = 210
 
     /// How long a tick is drawn; it fades exponentially to about 5% by then.
     static let tickFade: TimeInterval = 2
@@ -232,7 +242,11 @@ final class TypingNSView: NSView, NSTextInputClient {
         }
 
         if showsHitBar {
-            drawHitBar(in: hitBarRect)
+            if let summary = hitSummary {
+                drawHeatmap(summary, in: hitBarRect)
+            } else {
+                drawHitBar(in: hitBarRect)
+            }
         }
     }
 
@@ -245,7 +259,17 @@ final class TypingNSView: NSView, NSTextInputClient {
     private static let bandHeight: CGFloat = 6
     private static let labelHeight: CGFloat = 14
     private static let hitBarHeight = valueHeight + pointerHeight + 2 + tickHeight + 4 + labelHeight
+    private static let heatHeight: CGFloat = 30
+    private static let hitTickHeight: CGFloat = 6
+    private static let bracketHeight: CGFloat = 14
+    private static let heatmapHeight =
+        valueHeight + pointerHeight + 2 + heatHeight + 3 + hitTickHeight + 4 + bracketHeight + labelHeight
     private static let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+
+    /// The live bar while typing, the taller heatmap once the test is over.
+    private var barHeight: CGFloat {
+        hitSummary == nil ? Self.hitBarHeight : Self.heatmapHeight
+    }
 
     /// Under the text block, centered, at most 420pt wide.
     private var hitBarRect: NSRect {
@@ -256,7 +280,7 @@ final class TypingNSView: NSView, NSTextInputClient {
             x: (bounds.width - width) / 2,
             y: origin.y + textHeight + Self.hitBarGap,
             width: width,
-            height: Self.hitBarHeight
+            height: barHeight
         )
     }
 
@@ -304,27 +328,115 @@ final class TypingNSView: NSView, NSTextInputClient {
             NSBezierPath(roundedRect: tickRect, xRadius: 0.75, yRadius: 0.75).fill()
         }
 
-        if let drift = shownDrift {
-            let tip = NSPoint(x: x(drift), y: strip.minY - 2)
-            let pointer = NSBezierPath()
-            pointer.move(to: tip)
-            pointer.line(to: NSPoint(x: tip.x - 5, y: tip.y - Self.pointerHeight))
-            pointer.line(to: NSPoint(x: tip.x + 5, y: tip.y - Self.pointerHeight))
-            pointer.close()
-            NSColor.labelColor.setFill()
-            pointer.fill()
+        drawPointer(over: strip, in: rect)
+        drawEdgeLabels(under: strip, at: strip.maxY + 4)
+    }
 
-            if let label = driftLabel {
-                drawValue(label, centeredAt: tip.x, top: rect.minY, within: rect)
-            }
+    /// The drift pointer just above `strip`, with its value over it.
+    private func drawPointer(over strip: NSRect, in rect: NSRect) {
+        guard let drift = shownDrift else { return }
+        let tip = NSPoint(x: strip.midX + CGFloat(drift) * strip.width / 2, y: strip.minY - 2)
+        let pointer = NSBezierPath()
+        pointer.move(to: tip)
+        pointer.line(to: NSPoint(x: tip.x - 5, y: tip.y - Self.pointerHeight))
+        pointer.line(to: NSPoint(x: tip.x + 5, y: tip.y - Self.pointerHeight))
+        pointer.close()
+        NSColor.labelColor.setFill()
+        pointer.fill()
+
+        if let label = driftLabel {
+            drawValue(label, centeredAt: tip.x, top: rect.minY, within: rect)
         }
+    }
 
-        let labelY = strip.maxY + 4
-        drawLabel("0ms", at: NSPoint(x: strip.midX, y: labelY), alignment: .center)
+    private func drawEdgeLabels(under strip: NSRect, at y: CGFloat) {
+        drawLabel("0ms", at: NSPoint(x: strip.midX, y: y), alignment: .center)
         if let labels = hitEdgeLabels {
-            drawLabel(labels.early, at: NSPoint(x: strip.minX, y: labelY), alignment: .left)
-            drawLabel(labels.late, at: NSPoint(x: strip.maxX, y: labelY), alignment: .right)
+            drawLabel(labels.early, at: NSPoint(x: strip.minX, y: y), alignment: .left)
+            drawLabel(labels.late, at: NSPoint(x: strip.maxX, y: y), alignment: .right)
         }
+    }
+
+    // MARK: - End-of-test heatmap
+
+    /// Replaces the live bar once the test is over: the kernel density of all hits as a colored
+    /// pill, a tick under it per hit, a bracket for one standard deviation around the mean, and
+    /// the pointer at the average above it.
+    private func drawHeatmap(_ summary: HitSummary, in rect: NSRect) {
+        let heat = NSRect(
+            x: rect.minX,
+            y: rect.minY + Self.valueHeight + Self.pointerHeight + 2,
+            width: rect.width,
+            height: Self.heatHeight
+        )
+        let x = { (position: Double) in heat.midX + CGFloat(position) * heat.width / 2 }
+
+        NSGraphicsContext.saveGraphicsState()
+        let pill = NSBezierPath(roundedRect: heat, xRadius: 6, yRadius: 6)
+        pill.addClip()
+        heatColor(0).setFill()
+        heat.fill()
+        let count = summary.density.count
+        for (i, value) in summary.density.enumerated() {
+            // Each sample covers the span halfway to its neighbours.
+            let center = count > 1 ? Double(i) / Double(count - 1) * 2 - 1 : 0
+            let half = count > 1 ? 1 / Double(count - 1) : 1
+            let left = x(center - half), right = x(center + half)
+            heatColor(value).setFill()
+            NSRect(x: left, y: heat.minY, width: right - left + 0.5, height: heat.height).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        NSColor.white.withAlphaComponent(0.8).setFill()
+        NSRect(x: heat.midX - 0.5, y: heat.minY, width: 1, height: heat.height).fill()
+
+        let ticksY = heat.maxY + 3
+        NSColor.labelColor.withAlphaComponent(0.55).setFill()
+        for position in summary.positions {
+            NSRect(x: x(position) - 0.5, y: ticksY, width: 1, height: Self.hitTickHeight).fill()
+        }
+
+        let bracketY = ticksY + Self.hitTickHeight + 4
+        if let spread = summary.spread {
+            drawBracket(
+                from: x(spread.meanPosition - spread.stdPosition),
+                to: x(spread.meanPosition + spread.stdPosition),
+                y: bracketY,
+                label: spread.label,
+                within: rect
+            )
+        }
+
+        drawPointer(over: heat, in: rect)
+        drawEdgeLabels(under: heat, at: bracketY + Self.bracketHeight)
+    }
+
+    /// `├──┤` from `from` to `to` (clamped to the bar), its label beside it where there is room.
+    private func drawBracket(from: CGFloat, to: CGFloat, y: CGFloat, label: String, within rect: NSRect) {
+        let left = max(from, rect.minX), right = min(to, rect.maxX)
+        let mid = y + 4
+        NSColor.labelColor.setFill()
+        NSRect(x: left, y: mid - 0.5, width: max(right - left, 1), height: 1).fill()
+        NSRect(x: left, y: y, width: 1, height: 8).fill()
+        NSRect(x: right - 1, y: y, width: 1, height: 8).fill()
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Self.labelFont,
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]
+        let size = (label as NSString).size(withAttributes: attributes)
+        let labelX = right + 6 + size.width <= rect.maxX ? right + 6 : left - 6 - size.width
+        (label as NSString).draw(at: NSPoint(x: max(labelX, rect.minX), y: mid - size.height / 2), withAttributes: attributes)
+    }
+
+    /// Density 0 (background) through blue to yellow at the busiest point.
+    private func heatColor(_ value: Double) -> NSColor {
+        let background = NSColor.windowBackgroundColor.blended(withFraction: 0.12, of: .labelColor) ?? .windowBackgroundColor
+        let t = CGFloat(min(max(value, 0), 1))
+        if t < 0.5 {
+            return background.blended(withFraction: t * 2, of: .systemBlue) ?? .systemBlue
+        }
+        return NSColor.systemBlue.blended(withFraction: (t - 0.5) * 2, of: .systemYellow) ?? .systemYellow
     }
 
     /// The drift's value over the pointer, kept inside the bar at its edges.
@@ -375,7 +487,7 @@ final class TypingNSView: NSView, NSTextInputClient {
         let used = layoutManager.usedRect(for: textContainer)
         var height = max(used.height, font.boundingRectForFont.height)
         if showsHitBar {
-            height += Self.hitBarGap + Self.hitBarHeight
+            height += Self.hitBarGap + barHeight
         }
         return NSPoint(
             x: ((bounds.width - textWidth) / 2).rounded(),

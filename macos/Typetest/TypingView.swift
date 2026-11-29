@@ -18,6 +18,7 @@ struct TypingView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TypingNSView, context: Context) {
+        view.hitSummary = model.hitSummary
         view.isAcceptingInput = model.state == .typing
         view.display = model.display
     }

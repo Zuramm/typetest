@@ -29,6 +29,8 @@ final class TypingModel {
     let hitEdgeLabels: HitEdgeLabels?
     /// The bar as the test ended: no ticks, the pointer at the whole test's average.
     @ObservationIgnored private var finalHitBar: HitBar?
+    /// The whole test's timing for the heatmap that replaces the bar once the test is over.
+    private(set) var hitSummary: HitSummary?
     @ObservationIgnored private var session: Session?
     /// Matches the keyboard layout to `language` while a test runs and the app is in front.
     @ObservationIgnored private var keyboard: KeyboardSwitch?
@@ -114,6 +116,7 @@ final class TypingModel {
             state = .typing
             metrics = nil
             finalHitBar = nil
+            hitSummary = nil
             error = nil
             keyboard?.deactivate()
             keyboard = KeyboardSwitch(language: test.language)
@@ -161,6 +164,7 @@ final class TypingModel {
             let bar = session.hitBar(reference: reference, windowMs: 0)
             return HitBar(ticks: [], drift: bar.average, average: bar.average)
         }
+        hitSummary = hitReference.map { session.hitSummary(reference: $0, samples: TypingNSView.heatmapSamples) }
         self.state = state
         updateKeyboard()
     }
