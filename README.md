@@ -64,13 +64,7 @@ metadata header (`title:`, `language:`).
 local words = typetest.read_lines("sets/english-200")
 
 local function minutes_today()
-  local now = os.date("*t")
-  local start = os.time{ year = now.year, month = now.month, day = now.day, hour = 4 }
-  if now.hour < 4 then start = start - 24 * 60 * 60 end
-  local rows = typetest.query(
-    "SELECT COALESCE(SUM(duration_ms), 0) / 60000.0 FROM sessions WHERE started_at_ms > ? AND completed",
-    start * 1000)
-  return rows[1][1]
+  return typetest.history.summary{ since = typetest.history.day_start(4), completed = true }.minutes
 end
 
 while minutes_today() < 30 do
@@ -88,6 +82,11 @@ The `typetest` table in scripts:
 | `exec(command)` | Runs a shell command in the profile's directory and returns its output. A failing command is an error. |
 | `read_lines(path)` | The file's non-empty lines. |
 | `random(words, n)`, `permutate(words, combination, repetition)` | Test texts from a word list. |
+| `weighted_random(items, weights, n)`, `shuffle(list)` | `n` items picked by weight (with repeats); a list in random order. |
 | `state()` | A table saved for the profile and restored next time. |
-| `query(sql, ...)` | Rows of a read-only query on the history database. |
-| `history_path()` | Path of the history database, e.g. for generators that read it. |
+| `history.path` | Path of the history database, e.g. to pass to generators (also `history_path()`). |
+| `history.day_start(hour)` | Start of today as `os.time()`; before `hour` it is still yesterday. |
+| `history.sessions{since, before, profile, title, client, outcome, completed, limit}` | Past tests, newest first, with `started_at`, `duration`, `wpm`, `accuracy`, `consistency`, `outcome`, `profile`, `title`, `language`, `text`, … All filters are optional; times are `os.time()` seconds. |
+| `history.summary{...}` | `{tests, minutes, wpm, accuracy, consistency, best_wpm}` over the same filters. |
+| `history.bigrams{recent = 10000, min_samples = 10, words}` | Per expected bigram of the latest keystrokes: `samples`, `errors`, `accuracy`, `speed` (ms), `frequency` (in `words`, or in the typed text), `struggle` and `impact`, highest impact first. |
+| `query(sql, ...)` | Rows of a read-only query on the history database, for anything else. |
