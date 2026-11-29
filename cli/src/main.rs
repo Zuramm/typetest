@@ -9,10 +9,10 @@ use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
-    correct_input_naive, default_config_path, generator, map_backspace, map_delete_word, map_key,
-    output_text, DeleteWordMode, Difficulty, HeaderError, InputCliOverrides, InputKind, InputRules, KeyAction,
-    RequirementCliOverrides, RequirementError, SettingsError, SettingsLookup, SettingsToml,
-    HeaderMode, TestMetadata, TestOutcome, TestRequirements, TestRunner, TypingState, WordListError,
+    default_config_path, generator, output_text, DeleteWordMode, Difficulty, HeaderError,
+    InputCliOverrides, InputKind, Keystroke, RequirementCliOverrides, RequirementError, SettingsError,
+    SettingsLookup, SettingsToml, HeaderMode, Step, TestMetadata, TestOutcome, TestRequirements,
+    TypingSession, WordListError,
 };
 use thiserror::Error;
 
@@ -106,8 +106,8 @@ impl CliError {
     }
 }
 
-fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<TestOutcome, CliError> {
-    let test = runner.expected().to_owned();
+fn run_test(session: &mut TypingSession) -> Result<TestOutcome, CliError> {
+    let test = session.runner().expected().to_owned();
     let test_style = Style::new().magenta();
     let correct_style = Style::new();
     let incorrect_style = Style::new().red().underlined();
@@ -119,53 +119,19 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<TestOutcome, 
     write!(term, "{SAVE_CURSOR}")?;
 
     let outcome = loop {
-        let mut result_changed = false;
-        let state = TypingState {
-            expected: &test,
-            inputs: runner.inputs(),
+        let keystroke = match term.read_key()? {
+            console::Key::Escape | console::Key::CtrlC => break TestOutcome::Canceled,
+            console::Key::Backspace => Keystroke::Backspace,
+            console::Key::Char('\u{17}') => Keystroke::DeleteWord,
+            console::Key::Char(c) => Keystroke::Char(c),
+            _ => continue,
         };
-
-        match term.read_key()? {
-            console::Key::Escape | console::Key::CtrlC => {
-                break TestOutcome::Canceled;
-            }
-            console::Key::Backspace => match map_backspace(rules, &state) {
-                KeyAction::FailTest => break TestOutcome::Failed,
-                KeyAction::Ignore => {}
-                KeyAction::DeleteWord => {
-                    runner.delete_word(rules.delete_word);
-                    result_changed = true;
-                }
-                KeyAction::Accept => {
-                    runner.delete_letter();
-                    result_changed = true;
-                }
-            },
-            console::Key::Char('\u{17}') => match map_delete_word(rules, &state) {
-                KeyAction::FailTest => break TestOutcome::Failed,
-                KeyAction::Ignore | KeyAction::DeleteWord => {}
-                KeyAction::Accept => {
-                    runner.delete_word(rules.delete_word);
-                    result_changed = true;
-                }
-            },
-            console::Key::Char(c) => match map_key(rules, &state, c) {
-                KeyAction::FailTest => break TestOutcome::Failed,
-                KeyAction::Ignore => {}
-                KeyAction::DeleteWord => {
-                    runner.character(c);
-                    runner.delete_word(rules.delete_word);
-                    result_changed = true;
-                }
-                KeyAction::Accept => {
-                    runner.character(c);
-                    result_changed = true;
-                }
-            },
-            _ => {}
+        let step = session.key(keystroke);
+        if step == Step::Failed {
+            break TestOutcome::Failed;
         }
-        if result_changed {
-            let (positions, corrections, typed, _) = correct_input_naive(&test, runner.inputs());
+        if step != Step::Unchanged {
+            let (positions, corrections, typed, _) = session.runner().correction();
             write!(term, "{RESTORE_CURSOR}")?;
             write!(term, "{SAVE_CURSOR}")?;
             write!(term, "{}", test_style.apply_to(&test))?;
@@ -180,14 +146,14 @@ fn run_test(runner: &mut TestRunner, rules: &InputRules) -> Result<TestOutcome, 
                 };
                 write!(term, "{}", style.apply_to(text))?;
             }
-            if runner.is_done() {
+            if step == Step::Done {
                 break TestOutcome::Done;
             }
         }
     };
 
     write!(term, "{RESTORE_CURSOR}")?;
-    let (positions, corrections, typed, _) = correct_input_naive(&test, runner.inputs());
+    let (positions, corrections, typed, _) = session.runner().correction();
     for (kind, text) in output_text(&positions, &corrections, &typed) {
         let style = match kind {
             InputKind::Correct => &correct_style,
@@ -421,8 +387,9 @@ fn run_test_with_requirement(
     history: Option<&mut HistoryStore>,
 ) -> Result<(), CliError> {
     let started_at = SystemTime::now();
-    let mut runner = TestRunner::new(test);
-    let result = panic::catch_unwind(AssertUnwindSafe(|| run_test(&mut runner, &options.rules)));
+    let mut session = TypingSession::new(test, options.rules);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| run_test(&mut session)));
+    let runner = session.runner();
     let (outcome, error) = match &result {
         Ok(Ok(outcome)) => (*outcome, None),
         Ok(Err(e)) => (TestOutcome::Error, Some(e.to_string())),
@@ -449,7 +416,7 @@ fn run_test_with_requirement(
             let met_requirements = outcome == TestOutcome::Done && check_result.is_ok();
             match store.record_test(
                 &context,
-                &runner,
+                runner,
                 outcome,
                 error.as_deref(),
                 requirements,

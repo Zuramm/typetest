@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use logic::{KeyAction, TypingState, map_backspace, map_delete_word, map_key};
+use logic::{Keystroke, Step};
 
 use super::{model::Model, msg::Msg};
 
@@ -21,55 +21,25 @@ fn handle_key(model: &mut Model, key: KeyEvent) -> Outcome {
         return Outcome::Canceled;
     }
 
-    let state = TypingState {
-        expected: model.runner().expected(),
-        inputs: model.runner().inputs(),
+    let Some(keystroke) = keystroke(&key) else {
+        return Outcome::Continue;
     };
 
-    let rule = model.rules().delete_word;
+    match model.session_mut().key(keystroke) {
+        Step::Unchanged | Step::Changed => Outcome::Continue,
+        Step::Done => Outcome::Done,
+        Step::Failed => Outcome::Failed,
+    }
+}
 
-    let action = if is_delete_word(&key) {
-        match map_delete_word(model.rules(), &state) {
-            KeyAction::Accept => KeyAction::DeleteWord,
-            KeyAction::DeleteWord => KeyAction::Ignore,
-            other => other,
-        }
-    } else {
-        match key.code {
-            KeyCode::Backspace => map_backspace(model.rules(), &state),
-            KeyCode::Char(c) => map_key(model.rules(), &state, c),
-            _ => KeyAction::Ignore,
-        }
-    };
-
-    let changed = match action {
-        KeyAction::FailTest => return Outcome::Failed,
-        KeyAction::Ignore => false,
-        KeyAction::DeleteWord => {
-            match key.code {
-                KeyCode::Char(c) if !is_delete_word(&key) => model.runner_mut().character(c),
-                _ => {}
-            }
-            model.runner_mut().delete_word(rule);
-            true
-        }
-        KeyAction::Accept => match key.code {
-            KeyCode::Backspace => {
-                model.runner_mut().delete_letter();
-                true
-            }
-            KeyCode::Char(c) => {
-                model.runner_mut().character(c);
-                true
-            }
-            _ => false,
-        },
-    };
-
-    if changed && model.runner().is_done() {
-        Outcome::Done
-    } else {
-        Outcome::Continue
+fn keystroke(key: &KeyEvent) -> Option<Keystroke> {
+    if is_delete_word(key) {
+        return Some(Keystroke::DeleteWord);
+    }
+    match key.code {
+        KeyCode::Backspace => Some(Keystroke::Backspace),
+        KeyCode::Char(c) => Some(Keystroke::Char(c)),
+        _ => None,
     }
 }
 

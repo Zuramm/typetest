@@ -1,0 +1,192 @@
+use crate::input_policy::{map_backspace, map_delete_word, map_key, InputRules, KeyAction, TypingState};
+use crate::runner::TestRunner;
+
+/// A keystroke after the frontend has mapped its own key events. Canceling is left to the
+/// frontend, since it ends the test without touching the typed input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keystroke {
+    Char(char),
+    Backspace,
+    DeleteWord,
+}
+
+/// What a keystroke did to the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The keystroke was ignored; nothing to redraw.
+    Unchanged,
+    /// The typed input changed.
+    Changed,
+    /// The typed input changed and the whole text is now typed.
+    Done,
+    /// A difficulty rule ended the test.
+    Failed,
+}
+
+/// A running test: [`TestRunner`] plus the [`InputRules`] that decide what each keystroke does.
+/// This is the layer shared by every frontend; the runner itself stays policy-free.
+pub struct TypingSession {
+    runner: TestRunner,
+    rules: InputRules,
+}
+
+impl TypingSession {
+    pub fn new(expected: impl Into<String>, rules: InputRules) -> Self {
+        Self {
+            runner: TestRunner::new(expected),
+            rules,
+        }
+    }
+
+    pub fn runner(&self) -> &TestRunner {
+        &self.runner
+    }
+
+    pub fn rules(&self) -> &InputRules {
+        &self.rules
+    }
+
+    pub fn key(&mut self, key: Keystroke) -> Step {
+        let state = TypingState {
+            expected: self.runner.expected(),
+            inputs: self.runner.inputs(),
+        };
+        let action = match key {
+            Keystroke::Char(c) => map_key(&self.rules, &state, c),
+            Keystroke::Backspace => map_backspace(&self.rules, &state),
+            Keystroke::DeleteWord => map_delete_word(&self.rules, &state),
+        };
+        let delete_word = self.rules.delete_word;
+
+        match (action, key) {
+            (KeyAction::FailTest, _) => return Step::Failed,
+            (KeyAction::Ignore, _) => return Step::Unchanged,
+            // A mistyped character is still recorded before its word is wiped.
+            (KeyAction::DeleteWord, Keystroke::Char(c)) => {
+                self.runner.character(c);
+                self.runner.delete_word(delete_word);
+            }
+            (KeyAction::DeleteWord, Keystroke::Backspace) => self.runner.delete_word(delete_word),
+            (KeyAction::DeleteWord, Keystroke::DeleteWord) => return Step::Unchanged,
+            (KeyAction::Accept, Keystroke::Char(c)) => self.runner.character(c),
+            (KeyAction::Accept, Keystroke::Backspace) => self.runner.delete_letter(),
+            (KeyAction::Accept, Keystroke::DeleteWord) => self.runner.delete_word(delete_word),
+        }
+
+        if self.runner.is_done() {
+            Step::Done
+        } else {
+            Step::Changed
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{DeleteWord, DeleteWordMode, Input};
+    use crate::input_policy::Difficulty;
+    use crate::inputs;
+
+    fn session(expected: &str, rules: InputRules) -> TypingSession {
+        TypingSession::new(expected, rules)
+    }
+
+    fn type_str(session: &mut TypingSession, s: &str) -> Step {
+        let mut step = Step::Unchanged;
+        for c in s.chars() {
+            step = session.key(Keystroke::Char(c));
+        }
+        step
+    }
+
+    #[test]
+    fn records_characters_and_finishes() {
+        let mut s = session("ab", InputRules::default());
+        assert_eq!(s.key(Keystroke::Char('a')), Step::Changed);
+        assert_eq!(s.key(Keystroke::Char('b')), Step::Done);
+        assert_eq!(s.runner().inputs(), inputs!["ab"].as_slice());
+        assert_eq!(s.runner().timestamps().len(), 2);
+    }
+
+    #[test]
+    fn backspace_deletes_letter() {
+        let mut s = session("ab", InputRules::default());
+        type_str(&mut s, "x");
+        assert_eq!(s.key(Keystroke::Backspace), Step::Changed);
+        assert_eq!(s.runner().inputs(), inputs!["x", delete_letter].as_slice());
+    }
+
+    #[test]
+    fn delete_word_key_uses_rule() {
+        let rules = InputRules {
+            delete_word: DeleteWord {
+                mode: DeleteWordMode::Expected,
+                stop_at_punctuation: false,
+            },
+            ..InputRules::default()
+        };
+        let mut s = session("ab cd", rules);
+        type_str(&mut s, "ab");
+        assert_eq!(s.key(Keystroke::DeleteWord), Step::Changed);
+        assert_eq!(s.runner().inputs(), inputs!["ab", delete_word_expected].as_slice());
+    }
+
+    #[test]
+    fn backspace_deletes_word_when_configured() {
+        let rules = InputRules {
+            delete_word_on_backspace: true,
+            ..InputRules::default()
+        };
+        let mut s = session("ab cd", rules);
+        type_str(&mut s, "ab");
+        assert_eq!(s.key(Keystroke::Backspace), Step::Changed);
+        assert_eq!(s.runner().inputs(), inputs!["ab", delete_word].as_slice());
+    }
+
+    #[test]
+    fn mistake_records_character_then_deletes_word() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..InputRules::default()
+        };
+        let mut s = session("ab cd", rules);
+        type_str(&mut s, "a");
+        assert_eq!(s.key(Keystroke::Char('x')), Step::Changed);
+        assert_eq!(s.runner().inputs(), inputs!["ax", delete_word].as_slice());
+    }
+
+    #[test]
+    fn ignored_space_leaves_input_unchanged() {
+        let rules = InputRules {
+            delete_word_on_mistake: true,
+            ..InputRules::default()
+        };
+        let mut s = session("ab cd", rules);
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Unchanged);
+        assert!(s.runner().inputs().is_empty());
+    }
+
+    #[test]
+    fn master_fails_on_mistake_without_recording() {
+        let rules = InputRules {
+            difficulty: Difficulty::Master,
+            ..InputRules::default()
+        };
+        let mut s = session("ab", rules);
+        assert_eq!(s.key(Keystroke::Char('x')), Step::Failed);
+        assert!(s.runner().inputs().is_empty());
+    }
+
+    #[test]
+    fn expert_fails_on_submitting_wrong_word() {
+        let rules = InputRules {
+            difficulty: Difficulty::Expert,
+            ..InputRules::default()
+        };
+        let mut s = session("ab cd", rules);
+        assert_eq!(type_str(&mut s, "ax"), Step::Changed);
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Failed);
+        assert_eq!(s.runner().inputs(), [Input::Character('a'), Input::Character('x')].as_slice());
+    }
+}

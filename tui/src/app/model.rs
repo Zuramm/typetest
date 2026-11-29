@@ -1,26 +1,21 @@
-use logic::{InputRules, TestRunner};
+use logic::{InputRules, TestRunner, TypingSession};
 
 pub struct Model {
-    runner: TestRunner,
-    rules: InputRules,
+    session: TypingSession,
 }
 
 impl Model {
     pub fn new(test: impl Into<String>, rules: InputRules) -> Self {
-        let test = test.into();
-        let runner = TestRunner::new(test);
-        Self { runner, rules }
-    }
-
-    pub fn rules(&self) -> &InputRules {
-        &self.rules
+        Self {
+            session: TypingSession::new(test, rules),
+        }
     }
 
     pub fn runner(&self) -> &TestRunner {
-        &self.runner
+        self.session.runner()
     }
 
-    pub fn runner_mut(&mut self) -> &mut TestRunner {
-        &mut self.runner
+    pub fn session_mut(&mut self) -> &mut TypingSession {
+        &mut self.session
     }
 }

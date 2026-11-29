@@ -5,6 +5,7 @@ mod input_text;
 mod metadata;
 mod metrics;
 mod runner;
+mod session;
 mod settings;
 mod text;
 mod wrap;
@@ -28,6 +29,7 @@ pub use runner::{
     require_word_list, word_lines, RequirementError, TestMetrics, TestOutcome, TestRequirements, TestRunner,
     WordListError,
 };
+pub use session::{Keystroke, Step, TypingSession};
 pub use settings::{
     default_config_path, InputCliOverrides, InputSection, RequirementCliOverrides,
     RequirementsSection, SettingsError, SettingsLookup, SettingsToml, TextSection,
