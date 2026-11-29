@@ -12,6 +12,10 @@ final class TypingModel {
     }
 
     private(set) var error: String?
+    /// Shown above the text for the whole test, from the input header.
+    private(set) var title: String?
+    /// Language of the test text, from the input header.
+    private(set) var language: String?
     private(set) var display = Display(runs: [], cursorUtf16: 0)
     private(set) var state = State.typing
     private(set) var metrics: Metrics?
@@ -34,9 +38,11 @@ final class TypingModel {
     func restart() {
         guard let arguments else { return }
         do {
-            let text = try prepareTest(path: arguments.path, randomWords: arguments.randomWords)
-            let session = Session(text: text)
+            let test = try prepareTest(path: arguments.path, randomWords: arguments.randomWords)
+            let session = Session(text: test.text)
             self.session = session
+            title = test.title
+            language = test.language
             display = session.display()
             state = .typing
             metrics = nil

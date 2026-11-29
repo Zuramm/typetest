@@ -17,11 +17,19 @@ pub enum FfiError {
     NotAWordList,
 }
 
-/// Reads the test text from `path` the way the TUI does: trailing whitespace trimmed, an optional
-/// metadata header stripped, and with `random_words` set, that many words sampled from the file
-/// as a word list.
+/// A test ready to run: its text plus the metadata from the input header.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PreparedTest {
+    pub text: String,
+    pub title: Option<String>,
+    pub language: Option<String>,
+}
+
+/// Reads the test from `path` the way the TUI does: trailing whitespace trimmed, an optional
+/// metadata header split off, and with `random_words` set, that many words sampled from the
+/// file as a word list.
 #[uniffi::export]
-pub fn prepare_test(path: String, random_words: Option<u32>) -> Result<String, FfiError> {
+pub fn prepare_test(path: String, random_words: Option<u32>) -> Result<PreparedTest, FfiError> {
     let input = std::fs::read_to_string(&path).map_err(|e| FfiError::ReadFile {
         path: path.clone(),
         message: e.to_string(),
@@ -31,17 +39,22 @@ pub fn prepare_test(path: String, random_words: Option<u32>) -> Result<String, F
         return Err(FfiError::EmptyFile { path });
     }
     // Auto mode never fails: text without a valid header is returned untouched.
-    let (_, input) = logic::split_header(input, HeaderMode::Auto)
+    let (metadata, input) = logic::split_header(input, HeaderMode::Auto)
         .unwrap_or((logic::TestMetadata::default(), input));
 
-    match random_words {
-        None => Ok(input.to_owned()),
+    let text = match random_words {
+        None => input.to_owned(),
         Some(words) => {
             let set = logic::word_lines(input);
             logic::require_word_list(&set).map_err(|_| FfiError::NotAWordList)?;
-            Ok(generator::random(&mut rand::rng(), &set, words as usize))
+            generator::random(&mut rand::rng(), &set, words as usize)
         }
-    }
+    };
+    Ok(PreparedTest {
+        text,
+        title: metadata.title,
+        language: metadata.language,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -201,13 +214,29 @@ mod tests {
     #[test]
     fn prepare_test_trims_and_keeps_verbatim_text() {
         let path = write_temp("verbatim.txt", "the quick fox\n\n");
-        assert_eq!(prepare_test(path, None).unwrap(), "the quick fox");
+        assert_eq!(
+            prepare_test(path, None).unwrap(),
+            PreparedTest { text: "the quick fox".into(), title: None, language: None }
+        );
+    }
+
+    #[test]
+    fn prepare_test_splits_off_header() {
+        let path = write_temp("header.txt", "title: batch 3/10\nlanguage: de\n\nhallo welt\n");
+        assert_eq!(
+            prepare_test(path, None).unwrap(),
+            PreparedTest {
+                text: "hallo welt".into(),
+                title: Some("batch 3/10".into()),
+                language: Some("de".into()),
+            }
+        );
     }
 
     #[test]
     fn prepare_test_samples_random_words() {
         let path = write_temp("words.txt", "alpha\nbeta\ngamma\n");
-        let text = prepare_test(path, Some(2)).unwrap();
+        let text = prepare_test(path, Some(2)).unwrap().text;
         let words: Vec<&str> = text.split(' ').collect();
         assert_eq!(words.len(), 2);
         assert!(words.iter().all(|w| ["alpha", "beta", "gamma"].contains(w)));
