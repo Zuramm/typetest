@@ -359,6 +359,12 @@ fn run_test_with_requirement(
     if !runner.inputs().is_empty() {
         let metrics = runner.metrics();
         print_result(&metrics);
+        if let Some(reference) = options.hit_reference {
+            let hits = logic::hits(runner.timestamps(), runner.inputs(), reference);
+            if !hits.is_empty() {
+                eprintln!("{}\n", app::hit_bar::heatmap_ansi(reference, &hits));
+            }
+        }
 
         let check_result = metrics.check(requirements);
 

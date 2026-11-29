@@ -5,7 +5,10 @@
 
 use std::time::{Duration, Instant};
 
-use logic::{Drift, Hit, HitReference, HitZone, ACCEPTABLE_SHARE, PERFECT_SHARE, TRACK_SHARE};
+use logic::{
+    average, bin, histogram, spread, Drift, Hit, HitReference, HitZone, ACCEPTABLE_SHARE,
+    HEATMAP_BINS, PERFECT_SHARE, TRACK_SHARE,
+};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
@@ -126,6 +129,119 @@ fn set(buffer: &mut Buffer, x: u16, y: u16, symbol: &str, color: Color) {
     }
 }
 
+/// One printed cell of the end-of-test heatmap: a symbol and its color, if any.
+pub type HeatCell = (char, Option<(u8, u8, u8)>);
+
+const HEAT_LOW: (u8, u8, u8) = (40, 40, 90);
+const HEAT_MID: (u8, u8, u8) = (80, 160, 255);
+const HEAT_HIGH: (u8, u8, u8) = (255, 225, 110);
+const HEAT_ROWS: usize = 2;
+
+/// Color of a bin holding `share` (0..=1) of the busiest bin's hits.
+fn heat_rgb(share: f64) -> (u8, u8, u8) {
+    let lerp = |a: (u8, u8, u8), b: (u8, u8, u8), t: f64| {
+        let channel = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
+        (channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
+    };
+    if share < 0.5 {
+        lerp(HEAT_LOW, HEAT_MID, share * 2.0)
+    } else {
+        lerp(HEAT_MID, HEAT_HIGH, (share - 0.5) * 2.0)
+    }
+}
+
+fn text_cells(row: &mut [HeatCell], start: usize, text: &str, color: (u8, u8, u8)) {
+    for (cell, c) in row.iter_mut().skip(start).zip(text.chars()) {
+        *cell = (c, Some(color));
+    }
+}
+
+/// The end-of-test heatmap, one column per bin of the live bar: the average's value and
+/// pointer, two rows of blocks colored by how many hits each bin got, a `├──┤` bracket for one
+/// standard deviation around the mean with its value, and the edge labels.
+pub fn heatmap(reference: HitReference, hits: &[Hit]) -> Vec<Vec<HeatCell>> {
+    let width = HEATMAP_BINS;
+    let blank = vec![(' ', None); width];
+    let label = (FADED.0 * 2, FADED.1 * 2, FADED.2 * 2);
+    let white = (255, 255, 255);
+
+    let mut value_row = blank.clone();
+    let mut pointer_row = blank.clone();
+    if let Some(average) = average(hits) {
+        let col = bin(average.position, width);
+        pointer_row[col] = ('▼', Some(white));
+        let value = average.label();
+        let len = value.chars().count();
+        text_cells(&mut value_row, (col + 1).saturating_sub(len.div_ceil(2)).min(width - len), &value, white);
+    }
+
+    let counts = histogram(hits, width);
+    let max = counts.iter().copied().max().unwrap_or(0).max(1);
+    let heat_row: Vec<HeatCell> = counts
+        .iter()
+        .enumerate()
+        .map(|(col, &count)| match count {
+            0 if col == width / 2 => ('┊', Some(label)),
+            0 => (' ', None),
+            count => ('█', Some(heat_rgb(count as f64 / max as f64))),
+        })
+        .collect();
+
+    let mut bracket_row = blank.clone();
+    if let Some(spread) = spread(hits) {
+        let from = bin(spread.mean_position - spread.std_position, width);
+        let to = bin(spread.mean_position + spread.std_position, width);
+        if from == to {
+            bracket_row[from] = ('│', Some(white));
+        } else {
+            for cell in &mut bracket_row[from + 1..to] {
+                *cell = ('─', Some(white));
+            }
+            bracket_row[from] = ('├', Some(white));
+            bracket_row[to] = ('┤', Some(white));
+        }
+        // The value next to the bracket, on whichever side has room.
+        let value = spread.label();
+        let len = value.chars().count();
+        if to + 2 + len <= width {
+            text_cells(&mut bracket_row, to + 2, &value, label);
+        } else if from >= len + 1 {
+            text_cells(&mut bracket_row, from - len - 1, &value, label);
+        }
+    }
+
+    let mut label_row = blank;
+    let (early, late) = reference.edge_labels();
+    text_cells(&mut label_row, 0, &early, label);
+    text_cells(&mut label_row, width / 2 - 1, "0ms", label);
+    text_cells(&mut label_row, width - late.chars().count(), &late, label);
+
+    let mut rows = vec![value_row, pointer_row];
+    rows.extend(std::iter::repeat_n(heat_row, HEAT_ROWS));
+    rows.extend([bracket_row, label_row]);
+    rows
+}
+
+/// [`heatmap`] as colored terminal text, for printing with the results.
+pub fn heatmap_ansi(reference: HitReference, hits: &[Hit]) -> String {
+    use crossterm::style::{Color as Ansi, Stylize};
+
+    heatmap(reference, hits)
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&(c, color)| match color {
+                    Some((r, g, b)) => c.to_string().with(Ansi::Rgb { r, g, b }).to_string(),
+                    None => c.to_string(),
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +310,44 @@ mod tests {
         assert_eq!(zone_at(30), HitZone::Acceptable);
         assert_eq!(zone_at(31), HitZone::OffBeat);
         assert_eq!(zone_at(0), HitZone::OffBeat);
+    }
+
+    fn heatmap_text(hits: &[Hit]) -> Vec<String> {
+        heatmap(HitReference::cadence(60.0), hits)
+            .iter()
+            .map(|row| row.iter().map(|&(c, _)| c).collect::<String>())
+            .collect()
+    }
+
+    #[test]
+    fn heatmap_bins_hits_per_column_with_bracket_and_labels() {
+        let now = Instant::now();
+        let hits = [
+            hit(now, -0.5, HitZone::Acceptable),
+            hit(now, 0.0, HitZone::Perfect),
+            hit(now, 0.0, HitZone::Perfect),
+            hit(now, 0.5, HitZone::Acceptable),
+        ];
+        let rows = heatmap_text(&hits);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[1].chars().position(|c| c == '▼'), Some(20));
+        assert_eq!(rows[2], rows[3]);
+        let heat: Vec<char> = rows[2].chars().collect();
+        assert_eq!((heat[10], heat[20], heat[30], heat[0]), ('█', '█', '█', ' '));
+        // Mean 0, standard deviation ~0.35: columns 13 to 27.
+        assert_eq!(rows[4].find('├'), Some(13));
+        assert_eq!(rows[4].chars().position(|c| c == '┤'), Some(27));
+        assert!(rows[4].contains("σ 0ms"));
+        assert_eq!(rows[5], "-100ms             0ms             +100ms");
+    }
+
+    #[test]
+    fn busiest_bin_is_brightest() {
+        let now = Instant::now();
+        let hits = [hit(now, 0.0, HitZone::Perfect), hit(now, 0.0, HitZone::Perfect), hit(now, 0.5, HitZone::Acceptable)];
+        let rows = heatmap(HitReference::Core, &hits);
+        assert_eq!(rows[2][20].1, Some(HEAT_HIGH));
+        assert_eq!(rows[2][30].1, Some(heat_rgb(0.5)));
+        assert_eq!(heat_rgb(0.5), HEAT_MID);
     }
 }
