@@ -11,6 +11,15 @@ final class TypingNSView: NSView, NSTextInputClient {
     var onDeleteWord: () -> Void = {}
     /// Current pace caret position, polled every frame; `nil` hides it.
     var pace: () -> Pace? = { nil }
+    /// Whether to reserve room for the hit error bar under the text.
+    var showsHitBar = false {
+        didSet { needsDisplay = true }
+    }
+    /// Current hit error bar, polled every frame; `nil` draws an empty track.
+    var hitBar: () -> HitBar? = { nil }
+
+    /// How long a tick takes to fade out.
+    static let tickFade: TimeInterval = 2
 
     var display = Display(runs: [], cursorUtf16: 0) {
         didSet {
@@ -40,6 +49,9 @@ final class TypingNSView: NSView, NSTextInputClient {
     private var markedText = ""
     private var paceLink: CADisplayLink?
     private var currentPace: Pace?
+    private var currentHitBar: HitBar?
+    /// Drift pointer as drawn; eases toward the real drift each frame.
+    private var shownDrift: Double?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -75,6 +87,19 @@ final class TypingNSView: NSView, NSTextInputClient {
         let pace = isAcceptingInput ? pace() : nil
         if pace != currentPace {
             currentPace = pace
+            needsDisplay = true
+        }
+
+        guard showsHitBar else { return }
+        let bar = isAcceptingInput ? hitBar() : nil
+        let drift = bar?.drift
+        let easedDrift = drift.map { target in
+            shownDrift.map { $0 + (target - $0) * 0.15 } ?? target
+        }
+        // Ticks fade continuously, so redraw while any is visible or the pointer moves.
+        if bar != currentHitBar || !(bar?.ticks.isEmpty ?? true) || easedDrift != shownDrift {
+            currentHitBar = bar
+            shownDrift = easedDrift
             needsDisplay = true
         }
     }
@@ -196,6 +221,75 @@ final class TypingNSView: NSView, NSTextInputClient {
             NSColor.controlAccentColor.setFill()
             caretRect(at: cursorIndex).fill()
         }
+
+        if showsHitBar {
+            drawHitBar(in: hitBarRect)
+        }
+    }
+
+    // MARK: - Hit error bar
+
+    private static let hitBarGap: CGFloat = 28
+    private static let hitBarHeight: CGFloat = 30
+    private static let pointerHeight: CGFloat = 8
+
+    /// Under the text block, centered, at most 420pt wide.
+    private var hitBarRect: NSRect {
+        let origin = textOrigin
+        let textHeight = max(layoutManager.usedRect(for: textContainer).height, font.boundingRectForFont.height)
+        let width = min(textWidth, 420)
+        return NSRect(
+            x: (bounds.width - width) / 2,
+            y: origin.y + textHeight + Self.hitBarGap,
+            width: width,
+            height: Self.hitBarHeight
+        )
+    }
+
+    private func drawHitBar(in rect: NSRect) {
+        let track = NSRect(x: rect.minX, y: rect.minY + Self.pointerHeight + 2, width: rect.width, height: rect.height - Self.pointerHeight - 2)
+        let half = track.width / 2
+        let x = { (position: Double) in track.midX + CGFloat(position) * half }
+
+        // Zones are shares of the reference interval; the track's edge is TRACK_SHARE.
+        let zones: [(share: Double, color: NSColor)] = [
+            (0.50, .systemOrange),
+            (0.25, .systemGreen),
+            (0.10, .systemBlue),
+        ]
+        for zone in zones {
+            let width = CGFloat(zone.share / 0.50) * half
+            zone.color.withAlphaComponent(0.28).setFill()
+            NSRect(x: track.midX - width, y: track.minY, width: width * 2, height: track.height).fill()
+        }
+
+        NSColor.white.setFill()
+        NSRect(x: track.midX - 1, y: track.minY - 2, width: 2, height: track.height + 4).fill()
+
+        for tick in currentHitBar?.ticks ?? [] {
+            let alpha = max(0, 1 - tick.ageMs / (Self.tickFade * 1000))
+            color(for: tick.zone).withAlphaComponent(CGFloat(alpha)).setFill()
+            NSRect(x: x(tick.position) - 1.5, y: track.minY, width: 3, height: track.height).fill()
+        }
+
+        if let drift = shownDrift {
+            let tip = NSPoint(x: x(drift), y: track.minY - 2)
+            let pointer = NSBezierPath()
+            pointer.move(to: tip)
+            pointer.line(to: NSPoint(x: tip.x - 5, y: tip.y - Self.pointerHeight))
+            pointer.line(to: NSPoint(x: tip.x + 5, y: tip.y - Self.pointerHeight))
+            pointer.close()
+            NSColor.labelColor.setFill()
+            pointer.fill()
+        }
+    }
+
+    private func color(for zone: HitZone) -> NSColor {
+        switch zone {
+        case .perfect: return .systemBlue
+        case .acceptable: return .systemGreen
+        case .offBeat: return .systemOrange
+        }
     }
 
     private var characterWidth: CGFloat {
@@ -210,7 +304,10 @@ final class TypingNSView: NSView, NSTextInputClient {
     private var textOrigin: NSPoint {
         layoutManager.ensureLayout(for: textContainer)
         let used = layoutManager.usedRect(for: textContainer)
-        let height = max(used.height, font.boundingRectForFont.height)
+        var height = max(used.height, font.boundingRectForFont.height)
+        if showsHitBar {
+            height += Self.hitBarGap + Self.hitBarHeight
+        }
         return NSPoint(
             x: ((bounds.width - textWidth) / 2).rounded(),
             y: max(0, ((bounds.height - height) / 2).rounded())

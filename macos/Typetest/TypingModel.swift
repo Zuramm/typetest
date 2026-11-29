@@ -23,6 +23,8 @@ final class TypingModel {
     private let arguments: LaunchArguments?
     /// Speed of the pace caret from `config.toml`; `nil` when it is off.
     private let paceWpm: Double?
+    /// What the hit error bar measures against, from `config.toml`; `nil` when it is off.
+    let hitReference: HitReference?
     @ObservationIgnored private var session: Session?
     /// Matches the keyboard layout to `language` while a test runs and the app is in front.
     @ObservationIgnored private var keyboard: KeyboardSwitch?
@@ -35,10 +37,12 @@ final class TypingModel {
         } catch {
             self.arguments = nil
             self.paceWpm = nil
+            self.hitReference = nil
             self.error = Self.message(for: error)
             return
         }
         paceWpm = settings.paceWpm
+        hitReference = settings.hitReference
 
         switch arguments {
         case .success(let arguments):
@@ -49,6 +53,12 @@ final class TypingModel {
             self.error = error.message
         }
         observeApp()
+    }
+
+    /// The hit error bar right now, while a test runs and it is turned on.
+    func hitBar(window: TimeInterval) -> HitBar? {
+        guard let session, let hitReference, state == .typing else { return nil }
+        return session.hitBar(reference: hitReference, windowMs: window * 1000)
     }
 
     /// Where the pace caret is right now, while a test runs and it is turned on.

@@ -11,6 +11,8 @@ struct TypingView: NSViewRepresentable {
         view.onBackspace = { model.backspace() }
         view.onDeleteWord = { model.deleteWord() }
         view.pace = { model.pace() }
+        view.showsHitBar = model.hitReference != nil
+        view.hitBar = { model.hitBar(window: TypingNSView.tickFade) }
         return view
     }
 

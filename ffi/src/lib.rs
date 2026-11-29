@@ -19,11 +19,73 @@ pub enum FfiError {
     Settings { message: String },
 }
 
+/// What the hit error bar measures against, see [`logic::HitReference`].
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum HitReference {
+    Cadence { target_ms: f64 },
+    Core,
+}
+
+impl From<logic::HitReference> for HitReference {
+    fn from(reference: logic::HitReference) -> Self {
+        match reference {
+            logic::HitReference::Cadence { target_ms } => Self::Cadence { target_ms },
+            logic::HitReference::Core => Self::Core,
+        }
+    }
+}
+
+impl From<HitReference> for logic::HitReference {
+    fn from(reference: HitReference) -> Self {
+        match reference {
+            HitReference::Cadence { target_ms } => Self::Cadence { target_ms },
+            HitReference::Core => Self::Core,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HitZone {
+    Perfect,
+    Acceptable,
+    OffBeat,
+}
+
+impl From<logic::HitZone> for HitZone {
+    fn from(zone: logic::HitZone) -> Self {
+        match zone {
+            logic::HitZone::Perfect => Self::Perfect,
+            logic::HitZone::Acceptable => Self::Acceptable,
+            logic::HitZone::OffBeat => Self::OffBeat,
+        }
+    }
+}
+
+/// One keystroke on the hit error bar.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct Tick {
+    /// How long ago the key was pressed, for fading the tick out.
+    pub age_ms: f64,
+    /// `-1.0` (early edge) to `1.0` (late edge).
+    pub position: f64,
+    pub zone: HitZone,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HitBar {
+    /// Ticks younger than the requested window, oldest first.
+    pub ticks: Vec<Tick>,
+    /// Mean position of the recent ticks, for the drift pointer.
+    pub drift: Option<f64>,
+}
+
 /// What the app takes from `config.toml` (the same file the CLI and TUI read).
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct AppSettings {
     /// Speed of the pace caret; `None` when it is off.
     pub pace_wpm: Option<f64>,
+    /// The hit error bar's reference; `None` when it is off.
+    pub hit_reference: Option<HitReference>,
 }
 
 /// Loads the default `config.toml`; defaults when there is none.
@@ -38,6 +100,7 @@ pub fn load_settings() -> Result<AppSettings, FfiError> {
     })?;
     Ok(AppSettings {
         pace_wpm: settings.pace_wpm(),
+        hit_reference: settings.hit_reference().map(Into::into),
     })
 }
 
@@ -239,6 +302,27 @@ impl Session {
         })
     }
 
+    /// The hit error bar now: ticks pressed within the last `window_ms`, and the drift.
+    pub fn hit_bar(&self, reference: HitReference, window_ms: f64) -> HitBar {
+        let session = self.lock();
+        let runner = session.runner();
+        let hits = logic::hits(runner.timestamps(), runner.inputs(), reference.into());
+        let now = std::time::Instant::now();
+        let ticks = hits
+            .iter()
+            .map(|hit| Tick {
+                age_ms: now.saturating_duration_since(hit.at).as_secs_f64() * 1000.0,
+                position: hit.position,
+                zone: hit.zone.into(),
+            })
+            .filter(|tick| tick.age_ms < window_ms)
+            .collect();
+        HitBar {
+            ticks,
+            drift: logic::drift(&hits),
+        }
+    }
+
     /// `None` before the first keystroke, when there is nothing to measure (like the CLI and
     /// TUI, which print no result then).
     pub fn metrics(&self) -> Option<Metrics> {
@@ -383,6 +467,18 @@ mod tests {
         // Right after the first keystroke the pace caret is still on the first grapheme.
         assert_eq!(pace.cursor_utf16, 0);
         assert!((0.0..0.5).contains(&pace.fraction));
+    }
+
+    #[test]
+    fn hit_bar_has_recent_ticks_and_drift() {
+        let session = Session::new("abcd".into());
+        assert_eq!(session.hit_bar(HitReference::Core, 2000.0).ticks, vec![]);
+        session.key_char("abc".into());
+        // Core mode needs two intervals for the first tick.
+        let bar = session.hit_bar(HitReference::Core, 2000.0);
+        assert_eq!(bar.ticks.len(), 1);
+        assert!(bar.drift.is_some());
+        assert_eq!(session.hit_bar(HitReference::Core, 0.0).ticks, vec![]);
     }
 
     #[test]
