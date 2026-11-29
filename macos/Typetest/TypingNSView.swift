@@ -9,6 +9,8 @@ final class TypingNSView: NSView, NSTextInputClient {
     var onInsert: (String) -> Void = { _ in }
     var onBackspace: () -> Void = {}
     var onDeleteWord: () -> Void = {}
+    var onReturn: () -> Void = {}
+    var onEscape: () -> Void = {}
     /// Current pace caret position, polled every frame; `nil` hides it.
     var pace: () -> Pace? = { nil }
     /// Whether to reserve room for the hit error bar under the text.
@@ -153,8 +155,10 @@ final class TypingNSView: NSView, NSTextInputClient {
         case #selector(deleteWordBackward(_:)):
             if isAcceptingInput { onDeleteWord() }
         case #selector(cancelOperation(_:)):
-            NSApp.terminate(nil)
-        case #selector(insertNewline(_:)), #selector(insertTab(_:)):
+            onEscape()
+        case #selector(insertNewline(_:)):
+            onReturn()
+        case #selector(insertTab(_:)):
             // Not part of any test text; ignore instead of beeping.
             break
         default:

@@ -37,10 +37,12 @@ cargo install
 ## macOS app (experimental)
 
 A native macOS app lives in `macos/`. It uses the same engine through the `typetest-ffi` crate
-(UniFFI bindings) and requires Xcode and macOS 26 on Apple silicon. For now it is started from the
-terminal with a text file, or a word list plus `random <n>`:
+(UniFFI bindings) and requires Xcode and macOS 26 on Apple silicon. Started without arguments
+it lists the [profiles](#profiles) from `config.toml` (⌘1 to ⌘9 start the first nine); given a
+text file, or a word list plus `random <n>`, it runs a single test:
 
 ```sh
+macos/scripts/run.sh
 macos/scripts/run.sh sample/test.txt
 macos/scripts/run.sh english-200.txt random 20
 ```
@@ -49,10 +51,12 @@ You can also open `macos/Typetest.xcodeproj` in Xcode and press Run. The scheme 
 `sample/test.txt` as its argument. The build phase runs `macos/scripts/build-rust.sh`, which builds
 the Rust library and generates the Swift bindings into `macos/Generated`.
 
-In the app, ⌫ deletes a letter, ⌥⌫ or Ctrl-W deletes a word, ⌘R restarts and Esc quits.
-From `config.toml` the app reads only the `[display]` section for now: `pace_caret = 60` (or
-`"requirement"` for the `min_wpm` requirement) and `hit_error_bar = "on"` (or `"core"`). Other
-settings and history are not used yet.
+In the app, ⌫ deletes a letter and ⌥⌫ or Ctrl-W deletes a word. In a profile, ⏎ goes on to the
+next test and Esc stops the profile; for a single test, ⌘R restarts and Esc quits. Profiles use
+the whole `config.toml` plus their own overrides, and their tests are recorded in history (with
+`client = 'macos'`). A single test only reads `[display]` (`pace_caret`, `hit_error_bar`) and
+isn't recorded.
+
 ## Profiles
 
 A profile is a practice routine that runs a series of tests, listed in `config.toml`. It is

@@ -3,6 +3,8 @@ import SwiftUI
 struct ResultsView: View {
     let state: TypingModel.State
     let metrics: Metrics?
+    /// In a profile, Return moves on and Esc stops it; otherwise ⌘R restarts and Esc quits.
+    let inProfile: Bool
 
     var body: some View {
         VStack(spacing: 12) {
@@ -18,7 +20,7 @@ struct ResultsView: View {
                     stat("consistency", String(format: "%.2f%%", metrics.consistency))
                 }
             }
-            Text("⌘R restart · esc quit")
+            Text(inProfile ? "⏎ next test · esc stop" : "⌘R restart · esc quit")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         }

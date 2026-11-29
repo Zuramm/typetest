@@ -38,7 +38,8 @@ struct LaunchArguments {
     var path: String
     var randomWords: UInt32?
 
-    static func parse(_ arguments: [String]) -> Result<LaunchArguments, LaunchError> {
+    /// `nil` without arguments: the app then starts on its profile picker.
+    static func parse(_ arguments: [String]) -> Result<LaunchArguments?, LaunchError> {
         var positional: [String] = []
         var rest = arguments.dropFirst()[...]
         while let argument = rest.popFirst() {
@@ -53,6 +54,8 @@ struct LaunchArguments {
         }
 
         switch positional.count {
+        case 0:
+            return .success(nil)
         case 1:
             return .success(LaunchArguments(path: positional[0]))
         case 3 where positional[1] == "random":

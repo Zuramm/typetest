@@ -7,6 +7,10 @@ use logic::{generator, HeaderMode, InputKind, Keystroke, TypingSession};
 
 uniffi::setup_scaffolding!();
 
+mod profile;
+
+pub use profile::{list_profiles, ProfileRun, ProfileStep, ProfileTest, RunOutcome};
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
     #[error("failed to read {path}: {message}")]
@@ -17,6 +21,8 @@ pub enum FfiError {
     NotAWordList,
     #[error("{message}")]
     Settings { message: String },
+    #[error("{message}")]
+    Profile { message: String },
 }
 
 /// What the hit error bar measures against, see [`logic::HitReference`].
@@ -161,7 +167,7 @@ pub fn load_settings() -> Result<AppSettings, FfiError> {
 }
 
 /// `error: cause: cause`, so a TOML parse error says what is wrong.
-fn error_chain(error: &dyn std::error::Error) -> String {
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
@@ -417,7 +423,13 @@ impl Session {
 }
 
 impl Session {
-    fn lock(&self) -> std::sync::MutexGuard<'_, TypingSession> {
+    pub(crate) fn with_rules(text: String, rules: logic::InputRules) -> Self {
+        Self {
+            inner: Mutex::new(TypingSession::new(text, rules)),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, TypingSession> {
         // A panic while holding the lock leaves the session as it was; keep using it.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
