@@ -33,3 +33,61 @@ You can install typetest by cloning it and running `cargo install`
 git clone git@github.com:Zuramm/typetest.git
 cargo install
 ```
+
+## Profiles
+
+A profile is a practice routine that runs a series of tests, listed in `config.toml`. It is
+either a shell command whose output is the test text, repeated until you cancel, or a Lua
+script that decides each test from the results of the previous ones:
+
+```toml
+[[profiles]]
+name = "German news"
+command = "./generate-quote.js --quotes dewiki.txt --min-length 50 --max-length 300"
+cwd = "~/Documents/typing"
+
+[[profiles]]
+name = "30 minutes"
+script = "~/Documents/typing/profiles/thirty-minutes.lua"
+```
+
+```sh
+typetest-tui --profile "30 minutes"
+```
+
+Pressing Esc ends the profile. Relative paths are relative to the config file's directory, and
+commands run in `cwd` (by default the script's directory). A command's output may start with a
+metadata header (`title:`, `language:`).
+
+```lua
+-- thirty-minutes.lua: random words until 30 minutes are typed today (days start at 4:00).
+local words = typetest.read_lines("sets/english-200")
+
+local function minutes_today()
+  local now = os.date("*t")
+  local start = os.time{ year = now.year, month = now.month, day = now.day, hour = 4 }
+  if now.hour < 4 then start = start - 24 * 60 * 60 end
+  local rows = typetest.query(
+    "SELECT COALESCE(SUM(duration_ms), 0) / 60000.0 FROM sessions WHERE started_at_ms > ? AND completed",
+    start * 1000)
+  return rows[1][1]
+end
+
+while minutes_today() < 30 do
+  typetest.status(("%d / 30 min"):format(minutes_today()))
+  typetest.run{ text = typetest.random(words, 25), rules = { delete_word_on_mistake = true } }
+end
+```
+
+The `typetest` table in scripts:
+
+| Function | |
+|---|---|
+| `run{text, title, language, source, rules, requirements, pace_caret, hit_error_bar, standardize_typography}` | Runs a test and returns `{outcome = "done" \| "failed", wpm, accuracy, consistency, duration, met_requirements}` (percent, seconds). Fields left out come from `config.toml`; `rules` and `requirements` take the keys of `[input]` and `[requirements]`. |
+| `status(text)` | Title of the following tests that set none. |
+| `exec(command)` | Runs a shell command in the profile's directory and returns its output. A failing command is an error. |
+| `read_lines(path)` | The file's non-empty lines. |
+| `random(words, n)`, `permutate(words, combination, repetition)` | Test texts from a word list. |
+| `state()` | A table saved for the profile and restored next time. |
+| `query(sql, ...)` | Rows of a read-only query on the history database. |
+| `history_path()` | Path of the history database, e.g. for generators that read it. |

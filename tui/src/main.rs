@@ -2,16 +2,18 @@ use std::any::Any;
 use std::error::Error;
 use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::SystemTime;
 
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand};
 use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
     default_config_path, generator, DeleteWordMode, Difficulty, InputCliOverrides,
     RequirementCliOverrides,
-    HitErrorBar, PaceCaret, SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestOutcome, TestRequirements,
+    HitErrorBar, PaceCaret, RequirementError, SettingsLookup, SettingsToml, HeaderMode, TestMetadata,
+    TestOutcome, TestRequirements,
 };
 
 mod app;
@@ -113,6 +115,10 @@ fn history_long_help() -> &'static str {
 struct Args {
     /// Word list (one per line) or verbatim test text. Reads from stdin if omitted.
     file: Option<PathBuf>,
+
+    /// Run a `[[profiles]]` entry from the config instead of a single test.
+    #[arg(long, value_name = "NAME", conflicts_with = "file")]
+    profile: Option<String>,
 
     /// Load settings from this TOML file.
     #[arg(
@@ -242,19 +248,11 @@ fn main() {
 
 fn run() -> Result<(), TuiError> {
     let cli = Args::parse();
-
-    let mut rng = rand::rng();
-    let input = match &cli.file {
-        Some(path) => read_input_file(path)?,
-        None => {
-            let piped = read_pipe();
-            reconnect_stdin_to_tty();
-            if piped.is_empty() {
-                return Err(TuiError::EmptyInput);
-            }
-            piped
-        }
-    };
+    if cli.profile.is_some() && cli.generate.is_some() {
+        Args::command()
+            .error(ErrorKind::ArgumentConflict, "--profile cannot be used with the random subcommand")
+            .exit();
+    }
 
     let mut settings = SettingsToml::load(SettingsLookup {
         config_path: cli.config.as_deref(),
@@ -274,16 +272,11 @@ fn run() -> Result<(), TuiError> {
     });
     settings.merge_text(cli.standardize_typography);
     settings.merge_display(cli.pace_caret, cli.hit_error_bar);
-    let requirements = settings.requirements();
-    let rules = settings.input_rules();
 
+    let history_path = cli.history_path.clone().unwrap_or_else(default_history_path);
     let history_enabled = settings.history.enabled && !cli.no_history;
     let mut history = if history_enabled {
-        let path = cli
-            .history_path
-            .clone()
-            .unwrap_or_else(default_history_path);
-        match HistoryStore::open(&path) {
+        match HistoryStore::open(&history_path) {
             Ok(store) => Some(store),
             Err(e) => {
                 eprintln!("warning: history disabled: {e}");
@@ -292,6 +285,25 @@ fn run() -> Result<(), TuiError> {
         }
     } else {
         None
+    };
+
+    if let Some(name) = cli.profile.as_deref() {
+        let config_path = cli.config.clone().unwrap_or_else(default_config_path);
+        let config_dir = config_path.parent().unwrap_or(Path::new("."));
+        return run_profile(&settings, name, config_dir, &history_path, history.as_mut());
+    }
+
+    let mut rng = rand::rng();
+    let input = match &cli.file {
+        Some(path) => read_input_file(path)?,
+        None => {
+            let piped = read_pipe();
+            reconnect_stdin_to_tty();
+            if piped.is_empty() {
+                return Err(TuiError::EmptyInput);
+            }
+            piped
+        }
     };
 
     let (header, input) = logic::split_header(&input, cli.header)?;
@@ -318,25 +330,87 @@ fn run() -> Result<(), TuiError> {
     };
 
     let options = SessionOptions {
-        rules,
+        rules: settings.input_rules(),
         standardize_typography: settings.text.standardize_typography,
         header: cli.header,
         random_words,
         pace_wpm: settings.pace_wpm(),
         hit_reference: settings.hit_reference(),
     };
-    run_test_with_requirement(&test, &metadata, &requirements, options, history.as_mut())?;
-
-    Ok(())
+    let requirements = settings.requirements();
+    let ran = run_test(&test, &metadata, &requirements, options, history.as_mut(), None)?;
+    match ran.outcome {
+        TestOutcome::Done => Ok(ran.check?),
+        TestOutcome::Error => Ok(()),
+        TestOutcome::Canceled => Err(TuiError::Canceled),
+        TestOutcome::Failed => Err(TuiError::DifficultyFailed),
+    }
 }
 
-fn run_test_with_requirement(
+/// Runs the `[[profiles]]` entry `name` until its script finishes or a test is canceled.
+fn run_profile(
+    settings: &SettingsToml,
+    name: &str,
+    config_dir: &Path,
+    history_path: &Path,
+    mut history: Option<&mut HistoryStore>,
+) -> Result<(), TuiError> {
+    let mut profile = profiles::Profile::load(settings, name, config_dir, history_path)?;
+    // So the script's own relative paths (io.open, require) agree with exec and read_lines.
+    std::env::set_current_dir(profile.cwd()).map_err(|source| TuiError::ReadFile {
+        path: profile.cwd().to_owned(),
+        source,
+    })?;
+
+    let mut result = None;
+    loop {
+        let test = match profile.next(settings, result.take())? {
+            profiles::Step::Finished => return Ok(()),
+            profiles::Step::Test(test) => test,
+        };
+        let options = SessionOptions {
+            rules: test.settings.input_rules(),
+            standardize_typography: test.settings.text.standardize_typography,
+            header: HeaderMode::Auto,
+            random_words: None,
+            pace_wpm: test.settings.pace_wpm(),
+            hit_reference: test.settings.hit_reference(),
+        };
+        let requirements = test.settings.requirements();
+        let ran = run_test(
+            &test.text,
+            &test.metadata,
+            &requirements,
+            options,
+            history.as_deref_mut(),
+            Some(profile.name()),
+        )?;
+        let outcome = match ran.outcome {
+            TestOutcome::Done => profiles::Outcome::Done,
+            TestOutcome::Failed => profiles::Outcome::Failed,
+            TestOutcome::Canceled => return Err(TuiError::Canceled),
+            TestOutcome::Error => return Ok(()),
+        };
+        result = Some(profiles::TestResult::new(ran.model.runner(), outcome, &requirements));
+    }
+}
+
+/// A test that ran and was recorded: how it ended, and whether it met the requirements.
+struct Ran {
+    outcome: TestOutcome,
+    check: Result<(), RequirementError>,
+    model: Model,
+}
+
+/// Runs one test, prints its results and records it in history.
+fn run_test(
     test: &str,
     metadata: &TestMetadata,
     requirements: &TestRequirements,
     options: SessionOptions,
     history: Option<&mut HistoryStore>,
-) -> Result<(), TuiError> {
+    profile: Option<&str>,
+) -> Result<Ran, TuiError> {
     let started_at = SystemTime::now();
     let mut model = Model::new(
         test,
@@ -356,6 +430,7 @@ fn run_test_with_requirement(
     };
     let runner = model.runner();
 
+    let mut check = Ok(());
     if !runner.inputs().is_empty() {
         let metrics = runner.metrics();
         print_result(&metrics);
@@ -371,6 +446,7 @@ fn run_test_with_requirement(
         if let Some(store) = history {
             let context = SessionContext {
                 client: "tui",
+                profile,
                 title: metadata.title.as_deref(),
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),
@@ -399,16 +475,14 @@ fn run_test_with_requirement(
         }
 
         if outcome == TestOutcome::Done {
-            check_result?;
+            check = check_result;
         }
     }
 
     match result {
         Err(payload) => panic::resume_unwind(payload),
         Ok(Err(e)) => Err(e),
-        Ok(Ok(TestOutcome::Done | TestOutcome::Error)) => Ok(()),
-        Ok(Ok(TestOutcome::Canceled)) => Err(TuiError::Canceled),
-        Ok(Ok(TestOutcome::Failed)) => Err(TuiError::DifficultyFailed),
+        Ok(Ok(outcome)) => Ok(Ran { outcome, check, model }),
     }
 }
 

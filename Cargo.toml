@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["cli", "history", "keyboard", "logic", "tui"]
+members = ["cli", "history", "keyboard", "logic", "profiles", "tui"]
 
 [workspace.package]
 version = "0.1.0"

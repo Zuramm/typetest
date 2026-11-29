@@ -64,6 +64,21 @@ pub struct DisplaySection {
     pub hit_error_bar: HitErrorBar,
 }
 
+/// One `[[profiles]]` entry: a named practice routine, either a Lua `script` or a shell
+/// `command` whose output is the test text, repeated until canceled.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileSection {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Working directory for the profile; defaults to the script's directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct SettingsToml {
     #[serde(default)]
@@ -76,6 +91,8 @@ pub struct SettingsToml {
     pub text: TextSection,
     #[serde(default)]
     pub display: DisplaySection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<ProfileSection>,
 }
 
 pub struct SettingsLookup<'a> {
@@ -342,6 +359,27 @@ min_wpm = 60
         assert_eq!(settings.hit_reference(), Some(HitReference::Core));
         settings.merge_display(None, Some(HitErrorBar::Off));
         assert_eq!(settings.hit_reference(), None);
+    }
+
+    #[test]
+    fn profiles_list() {
+        let settings: SettingsToml = toml::from_str(
+            r#"
+[[profiles]]
+name = "30 minutes"
+script = "~/typing/thirty.lua"
+
+[[profiles]]
+name = "German news"
+command = "./gen.sh de 40"
+cwd = "~/typing"
+"#,
+        )
+        .unwrap();
+        assert_eq!(settings.profiles.len(), 2);
+        assert_eq!(settings.profiles[0].script.as_deref(), Some(Path::new("~/typing/thirty.lua")));
+        assert_eq!(settings.profiles[1].command.as_deref(), Some("./gen.sh de 40"));
+        assert!(toml::from_str::<SettingsToml>("[[profiles]]\nname = \"x\"\nscirpt = \"a\"").is_err());
     }
 
     #[test]

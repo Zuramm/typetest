@@ -36,7 +36,7 @@ pub use runner::{
 };
 pub use session::{Keystroke, Step, TypingSession};
 pub use settings::{
-    default_config_path, DisplaySection, InputCliOverrides, InputSection, RequirementCliOverrides,
+    default_config_path, DisplaySection, InputCliOverrides, InputSection, ProfileSection, RequirementCliOverrides,
     RequirementsSection, SettingsError, SettingsLookup, SettingsToml, TextSection,
 };
 pub use text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, normalize, slice_from_grapheme, standardize_typography};

@@ -48,6 +48,8 @@ pub enum HistoryError {
 /// Where and how a test was run, the part of a session that doesn't come from the runner.
 pub struct SessionContext<'a> {
     pub client: &'a str,
+    /// The `[[profiles]]` entry the test ran in, if any.
+    pub profile: Option<&'a str>,
     pub title: Option<&'a str>,
     pub language: Option<&'a str>,
     pub source: Option<&'a str>,
@@ -77,6 +79,7 @@ pub struct SessionOptions {
 /// `typed_positions` has one entry per input, see [`logic::typed_positions`].
 pub struct SessionData<'a> {
     pub client: &'a str,
+    pub profile: Option<&'a str>,
     pub title: Option<&'a str>,
     pub language: Option<&'a str>,
     pub source: Option<&'a str>,
@@ -110,7 +113,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -364,6 +367,12 @@ fn migrate_add_hit_error_bar(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE sessions ADD COLUMN hit_error_bar TEXT;")
 }
 
+/// Version 9: adds the name of the profile a test ran in (`profile`). NULL for tests run on
+/// their own, including every pre-v9 session.
+fn migrate_add_profile(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE sessions ADD COLUMN profile TEXT;")
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -387,6 +396,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             5 => migrate_add_title(&tx),
             6 => migrate_add_pace_wpm(&tx),
             7 => migrate_add_hit_error_bar(&tx),
+            8 => migrate_add_profile(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -453,6 +463,7 @@ impl HistoryStore {
         let metrics = runner.metrics();
         self.record_session(&SessionData {
             client: context.client,
+            profile: context.profile,
             title: context.title,
             language: context.language,
             source: context.source,
@@ -491,10 +502,10 @@ impl HistoryStore {
                 delete_word_on_mistake, delete_word_on_backspace,
                 delete_word_mode, delete_word_stop_at_punctuation,
                 standardize_typography, header_mode, random_words, title, pace_wpm,
-                hit_error_bar
+                hit_error_bar, profile
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29
             )",
             params![
                 data.started_at_ms as i64,
@@ -525,6 +536,7 @@ impl HistoryStore {
                 data.title,
                 data.options.pace_wpm,
                 data.options.hit_reference.map(hit_reference_str),
+                data.profile,
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -712,6 +724,7 @@ mod tests {
     ) -> SessionData<'a> {
         SessionData {
             client: "cli",
+            profile: Some("bigrams"),
             title: Some("batch 3/10"),
             language: Some("english"),
             source: None,
@@ -850,6 +863,11 @@ mod tests {
         assert_eq!(consistency_raw, 0.1);
         assert!(met);
         assert_eq!(title.as_deref(), Some("batch 3/10"));
+        let profile: Option<String> = store
+            .conn
+            .query_row("SELECT profile FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(profile.as_deref(), Some("bigrams"));
         assert_eq!(language.as_deref(), Some("english"));
         assert_eq!(source, None);
     }
@@ -881,6 +899,7 @@ mod tests {
         runner.character('e');
         let context = SessionContext {
             client: "tui",
+            profile: None,
             title: None,
             language: None,
             source: None,
@@ -1066,6 +1085,7 @@ mod tests {
         runner.character('t');
         let context = SessionContext {
             client: "cli",
+            profile: None,
             title: None,
             language: None,
             source: None,
