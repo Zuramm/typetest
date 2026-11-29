@@ -188,6 +188,87 @@ pub fn drift(hits: &[Hit]) -> Option<Drift> {
     mean(&hits[hits.len().saturating_sub(DRIFT_HITS)..])
 }
 
+/// How the hits of a whole test are spread, for the bracket under the end-of-test heatmap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spread {
+    pub mean_position: f64,
+    /// Standard deviation of the track positions.
+    pub std_position: f64,
+    pub mean_ms: f64,
+    /// Standard deviation of the offsets in ms.
+    pub std_ms: f64,
+}
+
+impl Spread {
+    /// The standard deviation as shown next to the bracket: `σ 23ms`.
+    pub fn label(self) -> String {
+        format!("σ {}ms", self.std_ms.round())
+    }
+}
+
+pub fn spread(hits: &[Hit]) -> Option<Spread> {
+    let mean = mean(hits)?;
+    let variance = |value: fn(&Hit) -> f64, mean: f64| {
+        hits.iter().map(|hit| (value(hit) - mean).powi(2)).sum::<f64>() / hits.len() as f64
+    };
+    Some(Spread {
+        mean_position: mean.position,
+        std_position: variance(|hit| hit.position, mean.position).sqrt(),
+        mean_ms: mean.offset_ms,
+        std_ms: variance(|hit| hit.offset_ms, mean.offset_ms).sqrt(),
+    })
+}
+
+/// The bin of a track position among an odd number of `bins`, the middle one being 0 ms, so a
+/// terminal column per bin lines up with the live bar.
+pub fn bin(position: f64, bins: usize) -> usize {
+    let half = (bins.max(1) - 1) / 2;
+    (half as f64 + (position * half as f64).round()).clamp(0.0, (bins.max(1) - 1) as f64) as usize
+}
+
+/// How many hits fall into each of `bins` (odd) bins across the track.
+pub fn histogram(hits: &[Hit], bins: usize) -> Vec<usize> {
+    let mut counts = vec![0; bins];
+    for hit in hits {
+        if let Some(count) = counts.get_mut(bin(hit.position, bins)) {
+            *count += 1;
+        }
+    }
+    counts
+}
+
+/// Bins of the terminal heatmap, one per column of the live bar.
+pub const HEATMAP_BINS: usize = 41;
+
+/// Kernel width for [`density`], in track units: half the spacing of the
+/// [`HEATMAP_BINS`] bins, so the smooth heatmap shows about as much detail as the binned one.
+pub const DENSITY_BANDWIDTH: f64 = 1.0 / (HEATMAP_BINS - 1) as f64;
+
+/// Gaussian kernel density of the hits' track positions at `samples` evenly spaced points from
+/// the early to the late edge, scaled so the highest point is `1.0`. Empty without hits.
+pub fn density(hits: &[Hit], samples: usize, bandwidth: f64) -> Vec<f64> {
+    if hits.is_empty() || samples == 0 {
+        return Vec::new();
+    }
+    let at = |i: usize| {
+        if samples == 1 {
+            0.0
+        } else {
+            -1.0 + 2.0 * i as f64 / (samples - 1) as f64
+        }
+    };
+    let values: Vec<f64> = (0..samples)
+        .map(|i| {
+            let x = at(i);
+            hits.iter()
+                .map(|hit| (-0.5 * ((x - hit.position) / bandwidth).powi(2)).exp())
+                .sum()
+        })
+        .collect();
+    let max = values.iter().copied().fold(0.0, f64::max);
+    values.into_iter().map(|value| value / max).collect()
+}
+
 fn mean(hits: &[Hit]) -> Option<Drift> {
     let count = hits.len() as f64;
     (!hits.is_empty()).then(|| Drift {
@@ -276,6 +357,46 @@ mod tests {
         let all = average(&hits).unwrap();
         assert_eq!(all.position, (20.0 - 12.0) / 32.0);
         assert_eq!(all.offset_ms.round(), 25.0);
+    }
+
+    fn hit_at(position: f64, offset_ms: f64) -> Hit {
+        Hit {
+            at: Instant::now(),
+            offset_ms,
+            position,
+            zone: HitZone::Perfect,
+        }
+    }
+
+    #[test]
+    fn spread_is_mean_and_standard_deviation() {
+        assert_eq!(spread(&[]), None);
+        let spread = spread(&[hit_at(-0.5, -50.0), hit_at(0.5, 50.0)]).unwrap();
+        assert_eq!(spread.mean_position, 0.0);
+        assert_eq!(spread.std_position, 0.5);
+        assert_eq!(spread.std_ms, 50.0);
+        assert_eq!(spread.label(), "σ 50ms");
+    }
+
+    #[test]
+    fn histogram_bins_line_up_with_the_bar() {
+        assert_eq!(bin(0.0, 41), 20);
+        assert_eq!(bin(-1.0, 41), 0);
+        assert_eq!(bin(1.0, 41), 40);
+        assert_eq!(bin(0.5, 41), 30);
+        let counts = histogram(&[hit_at(0.0, 0.0), hit_at(0.01, 1.0), hit_at(1.0, 100.0)], 41);
+        assert_eq!((counts[20], counts[40], counts.iter().sum::<usize>()), (2, 1, 3));
+    }
+
+    #[test]
+    fn density_peaks_at_the_hits() {
+        assert!(density(&[], 101, DENSITY_BANDWIDTH).is_empty());
+        let curve = density(&[hit_at(0.0, 0.0), hit_at(0.0, 0.0), hit_at(0.5, 50.0)], 101, DENSITY_BANDWIDTH);
+        assert_eq!(curve.len(), 101);
+        assert_eq!(curve[50], 1.0);
+        // The single hit at +0.5 makes a peak about half as high; far away it is ~0.
+        assert!((curve[75] - 0.5).abs() < 0.01, "{}", curve[75]);
+        assert!(curve[0] < 1e-6);
     }
 
     #[test]
