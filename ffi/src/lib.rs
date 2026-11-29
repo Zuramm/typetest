@@ -1,0 +1,251 @@
+//! UniFFI bindings for non-Rust frontends (the macOS app). A thin facade over `logic` with owned,
+//! FFI-friendly types; all typing rules stay in [`logic::TypingSession`].
+
+use std::sync::Mutex;
+
+use logic::{generator, HeaderMode, InputKind, Keystroke, TypingSession};
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("failed to read {path}: {message}")]
+    ReadFile { path: String, message: String },
+    #[error("{path} is empty")]
+    EmptyFile { path: String },
+    #[error("a word list needs more than one word")]
+    NotAWordList,
+}
+
+/// Reads the test text from `path` the way the TUI does: trailing whitespace trimmed, an optional
+/// metadata header stripped, and with `random_words` set, that many words sampled from the file
+/// as a word list.
+#[uniffi::export]
+pub fn prepare_test(path: String, random_words: Option<u32>) -> Result<String, FfiError> {
+    let input = std::fs::read_to_string(&path).map_err(|e| FfiError::ReadFile {
+        path: path.clone(),
+        message: e.to_string(),
+    })?;
+    let input = input.trim_end();
+    if input.is_empty() {
+        return Err(FfiError::EmptyFile { path });
+    }
+    // Auto mode never fails: text without a valid header is returned untouched.
+    let (_, input) = logic::split_header(input, HeaderMode::Auto)
+        .unwrap_or((logic::TestMetadata::default(), input));
+
+    match random_words {
+        None => Ok(input.to_owned()),
+        Some(words) => {
+            let set = logic::word_lines(input);
+            logic::require_word_list(&set).map_err(|_| FfiError::NotAWordList)?;
+            Ok(generator::random(&mut rand::rng(), &set, words as usize))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Step {
+    Unchanged,
+    Changed,
+    Done,
+    Failed,
+}
+
+impl From<logic::Step> for Step {
+    fn from(step: logic::Step) -> Self {
+        match step {
+            logic::Step::Unchanged => Step::Unchanged,
+            logic::Step::Changed => Step::Changed,
+            logic::Step::Done => Step::Done,
+            logic::Step::Failed => Step::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Kind {
+    Correct,
+    Incorrect,
+    Additional,
+    Missed,
+}
+
+impl From<InputKind> for Kind {
+    fn from(kind: InputKind) -> Self {
+        match kind {
+            InputKind::Correct => Kind::Correct,
+            InputKind::Incorrect => Kind::Incorrect,
+            InputKind::Additional => Kind::Additional,
+            InputKind::Missed => Kind::Missed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Run {
+    pub kind: Kind,
+    pub text: String,
+}
+
+/// The text to draw as runs, see [`logic::build_display`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Display {
+    pub runs: Vec<Run>,
+    /// Cursor position as a UTF-16 offset into the concatenated runs, ready for NSString APIs.
+    pub cursor_utf16: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct Metrics {
+    pub wpm: f64,
+    /// Fraction in `0.0..=1.0`.
+    pub accuracy: f64,
+    /// Percentage.
+    pub consistency: f64,
+}
+
+#[derive(uniffi::Object)]
+pub struct Session {
+    inner: Mutex<TypingSession>,
+}
+
+#[uniffi::export]
+impl Session {
+    #[uniffi::constructor]
+    pub fn new(text: String) -> Self {
+        Self {
+            inner: Mutex::new(TypingSession::new(text, Default::default())),
+        }
+    }
+
+    /// Feeds every character of `text` (one keystroke may commit several, e.g. from an input
+    /// method), stopping early once the test is done or failed.
+    pub fn key_char(&self, text: String) -> Step {
+        let mut session = self.lock();
+        let mut step = logic::Step::Unchanged;
+        for c in text.chars() {
+            match session.key(Keystroke::Char(c)) {
+                logic::Step::Unchanged => {}
+                s @ (logic::Step::Done | logic::Step::Failed) => return s.into(),
+                s => step = s,
+            }
+        }
+        step.into()
+    }
+
+    pub fn backspace(&self) -> Step {
+        self.lock().key(Keystroke::Backspace).into()
+    }
+
+    pub fn delete_word(&self) -> Step {
+        self.lock().key(Keystroke::DeleteWord).into()
+    }
+
+    pub fn display(&self) -> Display {
+        let session = self.lock();
+        let runner = session.runner();
+        let parts = logic::build_display(runner.expected(), runner.inputs());
+        let cursor_utf16: usize = logic::graphemes(&parts.text)
+            .iter()
+            .take(parts.cursor_grapheme)
+            .map(|g| g.encode_utf16().count())
+            .sum();
+        Display {
+            runs: parts
+                .segments
+                .iter()
+                .map(|(kind, range)| Run {
+                    kind: (*kind).into(),
+                    text: parts.text[range.clone()].to_owned(),
+                })
+                .collect(),
+            cursor_utf16: cursor_utf16 as u32,
+        }
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        let metrics = self.lock().runner().metrics();
+        Metrics {
+            wpm: metrics.wpm,
+            accuracy: metrics.accuracy,
+            consistency: metrics.consistency,
+        }
+    }
+}
+
+impl Session {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TypingSession> {
+        // A panic while holding the lock leaves the session as it was; keep using it.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_temp(name: &str, contents: &str) -> String {
+        let path = std::env::temp_dir().join(format!("typetest-ffi-{}-{name}", std::process::id()));
+        std::fs::write(&path, contents).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn prepare_test_trims_and_keeps_verbatim_text() {
+        let path = write_temp("verbatim.txt", "the quick fox\n\n");
+        assert_eq!(prepare_test(path, None).unwrap(), "the quick fox");
+    }
+
+    #[test]
+    fn prepare_test_samples_random_words() {
+        let path = write_temp("words.txt", "alpha\nbeta\ngamma\n");
+        let text = prepare_test(path, Some(2)).unwrap();
+        let words: Vec<&str> = text.split(' ').collect();
+        assert_eq!(words.len(), 2);
+        assert!(words.iter().all(|w| ["alpha", "beta", "gamma"].contains(w)));
+    }
+
+    #[test]
+    fn prepare_test_rejects_single_word_list() {
+        let path = write_temp("single.txt", "alpha\n");
+        assert!(matches!(prepare_test(path, Some(3)), Err(FfiError::NotAWordList)));
+    }
+
+    #[test]
+    fn prepare_test_reports_missing_and_empty_files() {
+        assert!(matches!(
+            prepare_test("/nonexistent/typetest".into(), None),
+            Err(FfiError::ReadFile { .. })
+        ));
+        let path = write_temp("empty.txt", "  \n");
+        assert!(matches!(prepare_test(path, None), Err(FfiError::EmptyFile { .. })));
+    }
+
+    #[test]
+    fn session_tracks_runs_and_cursor() {
+        let session = Session::new("äb c".into());
+        assert_eq!(session.key_char("ä".into()), Step::Changed);
+        assert_eq!(session.key_char("x".into()), Step::Changed);
+        let display = session.display();
+        assert_eq!(
+            display.runs,
+            vec![
+                Run { kind: Kind::Correct, text: "ä".into() },
+                Run { kind: Kind::Incorrect, text: "x".into() },
+                Run { kind: Kind::Missed, text: " c".into() },
+            ]
+        );
+        assert_eq!(display.cursor_utf16, 2);
+
+        assert_eq!(session.backspace(), Step::Changed);
+        assert_eq!(session.display().cursor_utf16, 1);
+    }
+
+    #[test]
+    fn key_char_feeds_every_character_and_stops_when_done() {
+        let session = Session::new("ab".into());
+        assert_eq!(session.key_char("abc".into()), Step::Done);
+        assert_eq!(session.display().cursor_utf16, 2);
+    }
+}
