@@ -182,6 +182,10 @@ struct Args {
     #[arg(long, value_name = "MODE", value_parser = parse_header_mode, default_value = "auto")]
     header: HeaderMode,
 
+    /// Title shown above the test text and recorded in history. Used when the input header doesn't set it.
+    #[arg(long, value_name = "TEXT")]
+    title: Option<String>,
+
     /// Language of the test text, recorded in history. Used when the input header doesn't set it.
     #[arg(long, value_name = "NAME")]
     language: Option<String>,
@@ -274,6 +278,7 @@ fn run() -> Result<(), TuiError> {
 
     let (header, input) = logic::split_header(&input, cli.header)?;
     let metadata = header.or(TestMetadata {
+        title: cli.title,
         language: cli.language,
         source: cli.source,
     });
@@ -313,7 +318,7 @@ fn run_test_with_requirement(
     history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
     let started_at = SystemTime::now();
-    let mut model = Model::new(test, options.rules);
+    let mut model = Model::new(test, options.rules, metadata.title.clone());
     let result = panic::catch_unwind(AssertUnwindSafe(|| app::run(&mut model)));
     let (outcome, error) = match &result {
         Ok(Ok(outcome)) => (*outcome, None),
@@ -331,6 +336,7 @@ fn run_test_with_requirement(
         if let Some(store) = history {
             let context = SessionContext {
                 client: "tui",
+                title: metadata.title.as_deref(),
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),
                 options,
