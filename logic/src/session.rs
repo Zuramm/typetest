@@ -1,5 +1,7 @@
+use crate::correction::current_word_has_errors;
 use crate::input_policy::{map_backspace, map_delete_word, map_key, InputRules, KeyAction, TypingState};
 use crate::runner::TestRunner;
+use crate::text::is_whitespace_char;
 
 /// A keystroke after the frontend has mapped its own key events. Canceling is left to the
 /// frontend, since it ends the test without touching the typed input.
@@ -58,6 +60,15 @@ impl TypingSession {
         };
         let delete_word = self.rules.delete_word;
 
+        // The whole text is typed but its last word is wrong (see below): whitespace commits it
+        // as it is and ends the test, without recording a keystroke past the end of the text.
+        // Difficulty rules still apply, so in expert mode committing a wrong word fails.
+        if let (KeyAction::Accept, Keystroke::Char(c)) = (action, key) {
+            if is_whitespace_char(c) && self.runner.is_done() {
+                return Step::Done;
+            }
+        }
+
         match (action, key) {
             (KeyAction::FailTest, _) => return Step::Failed,
             (KeyAction::Ignore, _) => return Step::Unchanged,
@@ -73,11 +84,17 @@ impl TypingSession {
             (KeyAction::Accept, Keystroke::DeleteWord) => self.runner.delete_word(delete_word),
         }
 
-        if self.runner.is_done() {
+        // A wrong last word doesn't end the test, so it can still be corrected; whitespace
+        // commits it instead.
+        if self.runner.is_done() && !self.last_word_has_errors() {
             Step::Done
         } else {
             Step::Changed
         }
+    }
+
+    fn last_word_has_errors(&self) -> bool {
+        current_word_has_errors(self.runner.expected(), self.runner.inputs())
     }
 }
 
@@ -107,6 +124,45 @@ mod tests {
         assert_eq!(s.key(Keystroke::Char('b')), Step::Done);
         assert_eq!(s.runner().inputs(), inputs!["ab"].as_slice());
         assert_eq!(s.runner().timestamps().len(), 2);
+    }
+
+    #[test]
+    fn wrong_last_word_waits_for_correction() {
+        let mut s = session("ab cd", InputRules::default());
+        assert_eq!(type_str(&mut s, "ab cx"), Step::Changed);
+        assert_eq!(s.key(Keystroke::Backspace), Step::Changed);
+        assert_eq!(s.key(Keystroke::Char('d')), Step::Done);
+    }
+
+    #[test]
+    fn wrong_last_word_waits_even_if_its_last_key_is_right() {
+        let mut s = session("ab cd", InputRules::default());
+        assert_eq!(type_str(&mut s, "ab xd"), Step::Changed);
+    }
+
+    #[test]
+    fn whitespace_commits_wrong_last_word_without_recording_it() {
+        let mut s = session("ab cd", InputRules::default());
+        type_str(&mut s, "ab cx");
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Done);
+        assert_eq!(s.runner().inputs(), inputs!["ab cx"].as_slice());
+    }
+
+    #[test]
+    fn errors_in_earlier_words_dont_delay_the_end() {
+        let mut s = session("ab cd", InputRules::default());
+        assert_eq!(type_str(&mut s, "xb cd"), Step::Done);
+    }
+
+    #[test]
+    fn expert_fails_on_committing_wrong_last_word() {
+        let rules = InputRules {
+            difficulty: Difficulty::Expert,
+            ..InputRules::default()
+        };
+        let mut s = session("ab cd", rules);
+        type_str(&mut s, "ab cx");
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Failed);
     }
 
     #[test]
