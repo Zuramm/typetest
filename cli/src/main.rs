@@ -420,6 +420,7 @@ fn run_test_with_requirement(
         if let Some(store) = history {
             let context = SessionContext {
                 client: "cli",
+                profile: None,
                 title: metadata.title.as_deref(),
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),

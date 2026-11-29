@@ -12,6 +12,7 @@ keyboard = { version = "0.1.0", path = "../keyboard" }
 itertools = "0.14.0"
 libc = "0.2.170"
 logic = { version = "0.1.0", path = "../logic" }
+profiles = { version = "0.1.0", path = "../profiles" }
 rand = "0.9.2"
 ratatui = "0.30.0"
 thiserror = "2.0.16"
