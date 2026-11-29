@@ -5,7 +5,7 @@ pub mod update;
 pub mod view;
 
 use std::io::{self, stdout};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
@@ -48,7 +48,7 @@ pub fn run(model: &mut Model) -> Result<TestOutcome, TuiError> {
     let mut guard = TerminalGuard::new()?;
 
     loop {
-        guard.terminal.draw(|frame| view(frame, model))?;
+        guard.terminal.draw(|frame| view(frame, model, Instant::now()))?;
 
         if !event::poll(Duration::from_millis(50))? {
             continue;

@@ -63,6 +63,8 @@ pub struct SessionOptions {
     pub header: HeaderMode,
     /// Word count of the `random` generator; `None` for verbatim text.
     pub random_words: Option<usize>,
+    /// Speed of the pace caret shown during the test; `None` when it was off.
+    pub pace_wpm: Option<f64>,
 }
 
 /// Everything known about one test, however it ended, handed to [`HistoryStore::record_session`].
@@ -106,7 +108,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -348,6 +350,12 @@ fn migrate_add_title(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE sessions ADD COLUMN title TEXT;")
 }
 
+/// Version 7: adds the pace caret's speed (`pace_wpm`). NULL when it was off, including for
+/// every pre-v7 session, which had no pace caret.
+fn migrate_add_pace_wpm(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE sessions ADD COLUMN pace_wpm REAL;")
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -369,6 +377,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             3 => migrate_add_outcome(&tx),
             4 => migrate_add_options_and_typed_position(&tx),
             5 => migrate_add_title(&tx),
+            6 => migrate_add_pace_wpm(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -472,10 +481,10 @@ impl HistoryStore {
                 language, source, outcome, error,
                 delete_word_on_mistake, delete_word_on_backspace,
                 delete_word_mode, delete_word_stop_at_punctuation,
-                standardize_typography, header_mode, random_words, title
+                standardize_typography, header_mode, random_words, title, pace_wpm
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
             )",
             params![
                 data.started_at_ms as i64,
@@ -504,6 +513,7 @@ impl HistoryStore {
                 header_mode_str(data.options.header),
                 data.options.random_words.map(|words| words as i64),
                 data.title,
+                data.options.pace_wpm,
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -998,8 +1008,15 @@ mod tests {
             standardize_typography: true,
             header: HeaderMode::Never,
             random_words: Some(25),
+            pace_wpm: Some(55.0),
         };
         let _ = store.record_session(&data).unwrap();
+
+        let pace_wpm: Option<f64> = store
+            .conn
+            .query_row("SELECT pace_wpm FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pace_wpm, Some(55.0));
 
         assert_eq!(
             session_options(&store),

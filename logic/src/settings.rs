@@ -6,6 +6,7 @@ use thiserror::Error;
 
 use crate::input::{DeleteWord, DeleteWordMode};
 use crate::input_policy::{Difficulty, InputRules};
+use crate::pace::PaceCaret;
 use crate::runner::TestRequirements;
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -55,6 +56,12 @@ pub struct TextSection {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct DisplaySection {
+    #[serde(default)]
+    pub pace_caret: PaceCaret,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct SettingsToml {
     #[serde(default)]
     pub input: InputSection,
@@ -64,6 +71,8 @@ pub struct SettingsToml {
     pub history: HistorySection,
     #[serde(default)]
     pub text: TextSection,
+    #[serde(default)]
+    pub display: DisplaySection,
 }
 
 pub struct SettingsLookup<'a> {
@@ -206,6 +215,17 @@ impl SettingsToml {
         }
     }
 
+    pub fn merge_display(&mut self, pace_caret: Option<PaceCaret>) {
+        if let Some(pace_caret) = pace_caret {
+            self.display.pace_caret = pace_caret;
+        }
+    }
+
+    /// Speed of the pace caret, resolved against the requirements; `None` when it is off.
+    pub fn pace_wpm(&self) -> Option<f64> {
+        self.display.pace_caret.target_wpm(&self.requirements())
+    }
+
     pub fn input_rules(&self) -> InputRules {
         InputRules {
             difficulty: self.input.difficulty,
@@ -278,6 +298,24 @@ min_wpm = 60
         assert_eq!(req.min_wpm, 40.0);
         assert_eq!(req.min_accuracy, 95.0);
         assert_eq!(req.min_consistency, 80.0);
+    }
+
+    #[test]
+    fn pace_caret_from_file_and_flag() {
+        let parse = |toml: &str| toml::from_str::<SettingsToml>(toml).unwrap();
+        assert_eq!(SettingsToml::default().pace_wpm(), None);
+        assert_eq!(parse("[display]\npace_caret = 65").pace_wpm(), Some(65.0));
+
+        let mut settings =
+            parse("[display]\npace_caret = \"requirement\"\n[requirements]\nmin_wpm = 40.0");
+        assert_eq!(settings.pace_wpm(), Some(40.0));
+        settings.merge_display(Some(PaceCaret::Off));
+        assert_eq!(settings.pace_wpm(), None);
+        settings.merge_display(None);
+        assert_eq!(settings.pace_wpm(), None);
+
+        assert!(toml::from_str::<SettingsToml>("[display]\npace_caret = \"fast\"").is_err());
+        assert!(toml::from_str::<SettingsToml>("[display]\npace_caret = -3").is_err());
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod input_text;
 mod language;
 mod metadata;
 mod metrics;
+mod pace;
 mod runner;
 mod session;
 mod settings;
@@ -27,13 +28,14 @@ pub use metrics::{
     consistency_by_second, consistency_score, cpm, cpm_from_timestamps, test_duration, wpm,
     wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,
 };
+pub use pace::{pace_grapheme, pace_position, PaceCaret};
 pub use runner::{
     require_word_list, word_lines, RequirementError, TestMetrics, TestOutcome, TestRequirements, TestRunner,
     WordListError,
 };
 pub use session::{Keystroke, Step, TypingSession};
 pub use settings::{
-    default_config_path, InputCliOverrides, InputSection, RequirementCliOverrides,
+    default_config_path, DisplaySection, InputCliOverrides, InputSection, RequirementCliOverrides,
     RequirementsSection, SettingsError, SettingsLookup, SettingsToml, TextSection,
 };
 pub use text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, normalize, slice_from_grapheme, standardize_typography};

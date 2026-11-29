@@ -3,14 +3,26 @@ use logic::{InputRules, TestRunner, TypingSession};
 pub struct Model {
     session: TypingSession,
     title: Option<String>,
+    pace_wpm: Option<f64>,
 }
 
 impl Model {
-    pub fn new(test: impl Into<String>, rules: InputRules, title: Option<String>) -> Self {
+    pub fn new(
+        test: impl Into<String>,
+        rules: InputRules,
+        title: Option<String>,
+        pace_wpm: Option<f64>,
+    ) -> Self {
         Self {
             session: TypingSession::new(test, rules),
             title,
+            pace_wpm,
         }
+    }
+
+    /// Speed of the pace caret; `None` when it is off.
+    pub fn pace_wpm(&self) -> Option<f64> {
+        self.pace_wpm
     }
 
     pub fn title(&self) -> Option<&str> {
