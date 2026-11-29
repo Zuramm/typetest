@@ -25,6 +25,10 @@ final class TypingModel {
     private let paceWpm: Double?
     /// What the hit error bar measures against, from `config.toml`; `nil` when it is off.
     let hitReference: HitReference?
+    /// Labels for the hit error bar's early and late edge.
+    let hitEdgeLabels: HitEdgeLabels?
+    /// The bar as the test ended: no ticks, the pointer at the whole test's average.
+    @ObservationIgnored private var finalHitBar: HitBar?
     @ObservationIgnored private var session: Session?
     /// Matches the keyboard layout to `language` while a test runs and the app is in front.
     @ObservationIgnored private var keyboard: KeyboardSwitch?
@@ -38,11 +42,13 @@ final class TypingModel {
             self.arguments = nil
             self.paceWpm = nil
             self.hitReference = nil
+            self.hitEdgeLabels = nil
             self.error = Self.message(for: error)
             return
         }
         paceWpm = settings.paceWpm
         hitReference = settings.hitReference
+        hitEdgeLabels = settings.hitReference.map { Typetest.hitEdgeLabels(reference: $0) }
 
         switch arguments {
         case .success(let arguments):
@@ -55,9 +61,13 @@ final class TypingModel {
         observeApp()
     }
 
-    /// The hit error bar right now, while a test runs and it is turned on.
+    /// The hit error bar right now, when it is turned on: live while a test runs, then frozen
+    /// with the pointer at the test's average.
     func hitBar(window: TimeInterval) -> HitBar? {
-        guard let session, let hitReference, state == .typing else { return nil }
+        guard let session, let hitReference else { return nil }
+        if state != .typing {
+            return finalHitBar
+        }
         return session.hitBar(reference: hitReference, windowMs: window * 1000)
     }
 
@@ -103,6 +113,7 @@ final class TypingModel {
             display = session.display()
             state = .typing
             metrics = nil
+            finalHitBar = nil
             error = nil
             keyboard?.deactivate()
             keyboard = KeyboardSwitch(language: test.language)
@@ -146,6 +157,10 @@ final class TypingModel {
 
     private func finish(_ state: State, _ session: Session) {
         metrics = session.metrics()
+        finalHitBar = hitReference.map { reference in
+            let bar = session.hitBar(reference: reference, windowMs: 0)
+            return HitBar(ticks: [], drift: bar.average, average: bar.average)
+        }
         self.state = state
         updateKeyboard()
     }

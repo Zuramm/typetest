@@ -77,6 +77,21 @@ pub struct HitBar {
     pub ticks: Vec<Tick>,
     /// Mean position of the recent ticks, for the drift pointer.
     pub drift: Option<f64>,
+    /// Mean position of all ticks of the test, for the pointer once it is over.
+    pub average: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HitEdgeLabels {
+    pub early: String,
+    pub late: String,
+}
+
+/// Labels for the hit error bar's edges, see [`logic::HitReference::edge_labels`].
+#[uniffi::export]
+pub fn hit_edge_labels(reference: HitReference) -> HitEdgeLabels {
+    let (early, late) = logic::HitReference::from(reference).edge_labels();
+    HitEdgeLabels { early, late }
 }
 
 /// What the app takes from `config.toml` (the same file the CLI and TUI read).
@@ -320,6 +335,7 @@ impl Session {
         HitBar {
             ticks,
             drift: logic::drift(&hits),
+            average: logic::average(&hits),
         }
     }
 
@@ -478,6 +494,7 @@ mod tests {
         let bar = session.hit_bar(HitReference::Core, 2000.0);
         assert_eq!(bar.ticks.len(), 1);
         assert!(bar.drift.is_some());
+        assert_eq!(bar.average, bar.drift);
         assert_eq!(session.hit_bar(HitReference::Core, 0.0).ticks, vec![]);
     }
 

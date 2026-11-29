@@ -12,6 +12,7 @@ struct TypingView: NSViewRepresentable {
         view.onDeleteWord = { model.deleteWord() }
         view.pace = { model.pace() }
         view.showsHitBar = model.hitReference != nil
+        view.hitEdgeLabels = model.hitEdgeLabels
         view.hitBar = { model.hitBar(window: TypingNSView.tickFade) }
         return view
     }
