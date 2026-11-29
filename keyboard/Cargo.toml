@@ -1,0 +1,11 @@
+[package]
+name = "keyboard"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+
+[dependencies]
+logic = { version = "0.1.0", path = "../logic" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"

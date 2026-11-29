@@ -187,6 +187,7 @@ struct Args {
     title: Option<String>,
 
     /// Language of the test text, recorded in history. Used when the input header doesn't set it.
+    /// On macOS, also selects the enabled keyboard layout made for it during the test.
     #[arg(long, value_name = "NAME")]
     language: Option<String>,
 
@@ -319,7 +320,10 @@ fn run_test_with_requirement(
 ) -> Result<(), TuiError> {
     let started_at = SystemTime::now();
     let mut model = Model::new(test, options.rules, metadata.title.clone());
+    // Switched for the test only: restored before results print, also on cancel or panic.
+    let layout = metadata.language.as_deref().and_then(keyboard::switch_for_language);
     let result = panic::catch_unwind(AssertUnwindSafe(|| app::run(&mut model)));
+    drop(layout);
     let (outcome, error) = match &result {
         Ok(Ok(outcome)) => (*outcome, None),
         Ok(Err(e)) => (TestOutcome::Error, Some(e.to_string())),
