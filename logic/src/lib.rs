@@ -1,4 +1,5 @@
 mod correction;
+mod display;
 mod input;
 mod input_policy;
 mod input_text;
@@ -16,6 +17,7 @@ mod test_macros;
 pub mod generator;
 
 pub use correction::{correct_input_naive, correct_input_words, output_text, typed_positions};
+pub use display::{build_display, DisplayParts};
 pub use input::{DeleteWord, DeleteWordMode, Input, InputKind};
 pub use input_policy::{
     Difficulty, InputRules, KeyAction, TypingState, map_backspace, map_delete_word, map_key,

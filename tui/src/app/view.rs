@@ -2,7 +2,9 @@ use ratatui::layout::{Constraint, Layout, Position};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::display::{build_display, cursor_position, lines_for_wrap};
+use logic::build_display;
+
+use super::display::{cursor_position, lines_for_wrap};
 use super::model::Model;
 
 const MAX_TEXT_WIDTH: u16 = 80;
