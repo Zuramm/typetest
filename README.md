@@ -33,3 +33,21 @@ You can install typetest by cloning it and running `cargo install`
 git clone git@github.com:Zuramm/typetest.git
 cargo install
 ```
+
+## macOS app (experimental)
+
+A native macOS app lives in `macos/`. It uses the same engine through the `typetest-ffi` crate
+(UniFFI bindings) and requires Xcode and macOS 26 on Apple silicon. For now it is started from the
+terminal with a text file, or a word list plus `random <n>`:
+
+```sh
+macos/scripts/run.sh sample/test.txt
+macos/scripts/run.sh english-200.txt random 20
+```
+
+You can also open `macos/Typetest.xcodeproj` in Xcode and press Run. The scheme passes
+`sample/test.txt` as its argument. The build phase runs `macos/scripts/build-rust.sh`, which builds
+the Rust library and generates the Swift bindings into `macos/Generated`.
+
+In the app, ⌫ deletes a letter, ⌥⌫ or Ctrl-W deletes a word, ⌘R restarts and Esc quits.
+Settings from `config.toml` and history are not used yet.

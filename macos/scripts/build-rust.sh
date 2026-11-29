@@ -4,6 +4,8 @@
 set -eu
 
 export PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+# Match the app's deployment target (Homebrew's prebuilt std targets the current macOS anyway).
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}"
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
