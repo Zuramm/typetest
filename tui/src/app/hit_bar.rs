@@ -1,17 +1,18 @@
-//! The hit error bar: two rows under the text, a drift pointer above a track whose middle is a
-//! keystroke exactly on time. Early keystrokes tick to the left, late ones to the right, and
-//! each tick fades out so the rhythm can be read peripherally.
+//! The hit error bar: three rows under the text, a drift pointer above a track whose middle is
+//! a keystroke exactly on time, and labels for the middle and the edges below. Early keystrokes
+//! tick to the left, late ones to the right, and each tick fades out so the rhythm can be read
+//! peripherally. Unlabelled marks on the track show where each zone ends.
 
 use std::time::{Duration, Instant};
 
-use logic::{Hit, HitZone, ACCEPTABLE_SHARE, PERFECT_SHARE, TRACK_SHARE};
+use logic::{Hit, HitReference, HitZone, ACCEPTABLE_SHARE, PERFECT_SHARE, TRACK_SHARE};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 
 /// Odd, so there is a middle column for 0 ms.
 pub const WIDTH: u16 = 41;
-pub const HEIGHT: u16 = 2;
+pub const HEIGHT: u16 = 3;
 const HALF: i32 = (WIDTH as i32 - 1) / 2;
 const FADE: Duration = Duration::from_millis(1500);
 
@@ -23,6 +24,14 @@ const FADED: (u8, u8, u8) = (60, 60, 60);
 /// Column of a track position (`-1.0..=1.0`), 0-based from the left edge.
 fn column(position: f64) -> u16 {
     (HALF + (position * HALF as f64).round() as i32).clamp(0, WIDTH as i32 - 1) as u16
+}
+
+/// Whether `column` is the last one of a zone (but not the track's edge).
+fn is_zone_end(column: u16) -> bool {
+    let distance = (column as i32 - HALF).abs();
+    [PERFECT_SHARE, ACCEPTABLE_SHARE]
+        .iter()
+        .any(|share| distance == (share / TRACK_SHARE * HALF as f64).round() as i32)
 }
 
 fn zone_at(column: u16) -> HitZone {
@@ -50,16 +59,33 @@ fn mix(from: (u8, u8, u8), to: (u8, u8, u8), t: f64) -> Color {
 }
 
 /// Draws into `area`, which must be [`WIDTH`]×[`HEIGHT`].
-pub fn render(buffer: &mut Buffer, area: Rect, hits: &[Hit], drift: Option<f64>, now: Instant) {
+pub fn render(
+    buffer: &mut Buffer,
+    area: Rect,
+    reference: HitReference,
+    hits: &[Hit],
+    drift: Option<f64>,
+    now: Instant,
+) {
     let track_y = area.y + 1;
     for col in 0..WIDTH {
         let (symbol, color) = if col as i32 == HALF {
             ("┼", Color::White)
+        } else if is_zone_end(col) {
+            ("┴", mix(zone_rgb(zone_at(col)), FADED, 0.3))
         } else {
             ("─", mix(zone_rgb(zone_at(col)), FADED, 0.6))
         };
         set(buffer, area.x + col, track_y, symbol, color);
     }
+
+    let label_y = area.y + 2;
+    let (early, late) = reference.edge_labels();
+    let label = Color::Rgb(FADED.0 * 2, FADED.1 * 2, FADED.2 * 2);
+    write(buffer, area.x, label_y, &early, label);
+    let center = "0ms";
+    write(buffer, area.x + HALF as u16 - (center.len() as u16 - 1) / 2, label_y, center, label);
+    write(buffer, area.x + WIDTH - late.len() as u16, label_y, &late, label);
 
     // Oldest first, so a newer tick on the same column wins.
     for hit in hits {
@@ -81,6 +107,10 @@ pub fn render(buffer: &mut Buffer, area: Rect, hits: &[Hit], drift: Option<f64>,
     if let Some(drift) = drift {
         set(buffer, area.x + column(drift), area.y, "▼", Color::White);
     }
+}
+
+fn write(buffer: &mut Buffer, x: u16, y: u16, text: &str, color: Color) {
+    buffer.set_string(x, y, text, Style::new().fg(color));
 }
 
 fn set(buffer: &mut Buffer, x: u16, y: u16, symbol: &str, color: Color) {
@@ -105,7 +135,7 @@ mod tests {
     fn rows(hits: &[Hit], drift: Option<f64>, now: Instant) -> Vec<String> {
         let area = Rect::new(0, 0, WIDTH, HEIGHT);
         let mut buffer = Buffer::empty(area);
-        render(&mut buffer, area, hits, drift, now);
+        render(&mut buffer, area, HitReference::cadence(60.0), hits, drift, now);
         (0..HEIGHT)
             .map(|y| (0..WIDTH).map(|x| buffer[(x, y)].symbol()).collect())
             .collect()
@@ -122,6 +152,7 @@ mod tests {
         ];
         let rows = rows(&hits, Some(0.25), now);
         let track: Vec<char> = rows[1].chars().collect();
+        // A tick hides the zone-end mark under it.
         assert_eq!(track[0], '┆');
         assert_eq!(track[30], '│');
         assert_eq!(track[20], '┃');
@@ -131,10 +162,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_bar_shows_track_and_center() {
+    fn empty_bar_shows_track_zone_ends_and_labels() {
         let rows = rows(&[], None, Instant::now());
         assert_eq!(rows[0].trim(), "");
-        assert_eq!(rows[1], format!("{}┼{}", "─".repeat(20), "─".repeat(20)));
+        // Zone ends at ±10% (4 columns from the middle) and ±25% (10 columns).
+        assert_eq!(rows[1], "──────────┴─────┴───┼───┴─────┴──────────");
+        assert_eq!(rows[2], "-100ms             0ms             +100ms");
     }
 
     #[test]

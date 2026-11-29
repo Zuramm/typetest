@@ -80,7 +80,7 @@ pub fn view(frame: &mut Frame, model: &Model, now: Instant) {
             );
             let runner = model.runner();
             let hits = hits(runner.timestamps(), runner.inputs(), reference);
-            hit_bar::render(frame.buffer_mut(), bar, &hits, drift(&hits), now);
+            hit_bar::render(frame.buffer_mut(), bar, reference, &hits, drift(&hits), now);
         }
     }
 
@@ -149,17 +149,18 @@ mod tests {
     #[test]
     fn hit_error_bar_sits_under_the_text() {
         let model = Model::new("abc", Default::default(), None, None, Some(logic::HitReference::Core));
-        let rows = render(&model, 45, 7);
-        // Text centered on row 3, a blank row, then the pointer row and the track.
-        assert_eq!(rows[3].trim(), "abc");
-        assert_eq!(rows[4].trim(), "");
-        assert_eq!(rows[6].trim(), format!("{}┼{}", "─".repeat(20), "─".repeat(20)));
+        let rows = render(&model, 45, 9);
+        // The text, a blank row, then the pointer row, the track and the labels.
+        let text = rows.iter().position(|row| row.trim() == "abc").unwrap();
+        assert_eq!(rows[text + 1].trim(), "");
+        assert!(rows[text + 3].contains('┼'));
+        assert_eq!(rows[text + 4].trim(), "-50%               0ms               +50%");
     }
 
     #[test]
     fn hit_error_bar_is_left_out_when_too_narrow() {
         let model = Model::new("abc", Default::default(), None, None, Some(logic::HitReference::Core));
-        let rows = render(&model, 30, 7);
+        let rows = render(&model, 30, 8);
         assert!(rows.iter().all(|row| !row.contains('┼')));
     }
 }
