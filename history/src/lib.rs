@@ -48,6 +48,7 @@ pub enum HistoryError {
 /// Where and how a test was run, the part of a session that doesn't come from the runner.
 pub struct SessionContext<'a> {
     pub client: &'a str,
+    pub title: Option<&'a str>,
     pub language: Option<&'a str>,
     pub source: Option<&'a str>,
     pub options: SessionOptions,
@@ -72,6 +73,7 @@ pub struct SessionOptions {
 /// `typed_positions` has one entry per input, see [`logic::typed_positions`].
 pub struct SessionData<'a> {
     pub client: &'a str,
+    pub title: Option<&'a str>,
     pub language: Option<&'a str>,
     pub source: Option<&'a str>,
     pub options: SessionOptions,
@@ -104,7 +106,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -340,6 +342,12 @@ fn migrate_add_options_and_typed_position(tx: &Transaction) -> rusqlite::Result<
     )
 }
 
+/// Version 6: adds the test's `title` (shown above the text, e.g. practice progress). NULL when
+/// the test had none, including for every pre-v6 session.
+fn migrate_add_title(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE sessions ADD COLUMN title TEXT;")
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -360,6 +368,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             2 => migrate_add_language_source(&tx),
             3 => migrate_add_outcome(&tx),
             4 => migrate_add_options_and_typed_position(&tx),
+            5 => migrate_add_title(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -426,6 +435,7 @@ impl HistoryStore {
         let metrics = runner.metrics();
         self.record_session(&SessionData {
             client: context.client,
+            title: context.title,
             language: context.language,
             source: context.source,
             options: context.options,
@@ -462,10 +472,10 @@ impl HistoryStore {
                 language, source, outcome, error,
                 delete_word_on_mistake, delete_word_on_backspace,
                 delete_word_mode, delete_word_stop_at_punctuation,
-                standardize_typography, header_mode, random_words
+                standardize_typography, header_mode, random_words, title
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22, ?23, ?24, ?25
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
             )",
             params![
                 data.started_at_ms as i64,
@@ -493,6 +503,7 @@ impl HistoryStore {
                 data.options.standardize_typography,
                 header_mode_str(data.options.header),
                 data.options.random_words.map(|words| words as i64),
+                data.title,
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -673,6 +684,7 @@ mod tests {
     ) -> SessionData<'a> {
         SessionData {
             client: "cli",
+            title: Some("batch 3/10"),
             language: Some("english"),
             source: None,
             options: SessionOptions::default(),
@@ -798,17 +810,18 @@ mod tests {
             ]
         );
 
-        let (consistency_raw, met, language, source): (f64, bool, Option<String>, Option<String>) =
-            store
-                .conn
-                .query_row(
-                    "SELECT consistency_raw, met_requirements, language, source FROM sessions",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .unwrap();
+        type Row = (f64, bool, Option<String>, Option<String>, Option<String>);
+        let (consistency_raw, met, title, language, source): Row = store
+            .conn
+            .query_row(
+                "SELECT consistency_raw, met_requirements, title, language, source FROM sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
         assert_eq!(consistency_raw, 0.1);
         assert!(met);
+        assert_eq!(title.as_deref(), Some("batch 3/10"));
         assert_eq!(language.as_deref(), Some("english"));
         assert_eq!(source, None);
     }
@@ -840,6 +853,7 @@ mod tests {
         runner.character('e');
         let context = SessionContext {
             client: "tui",
+            title: None,
             language: None,
             source: None,
             options: SessionOptions::default(),
@@ -938,6 +952,34 @@ mod tests {
     }
 
     #[test]
+    fn migrates_v5_sessions_without_title() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        migrate_initial_schema(&tx).unwrap();
+        migrate_merge_corrections(&tx).unwrap();
+        migrate_add_language_source(&tx).unwrap();
+        migrate_add_outcome(&tx).unwrap();
+        migrate_add_options_and_typed_position(&tx).unwrap();
+        tx.pragma_update(None, "user_version", 5).unwrap();
+        tx.commit().unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (
+                started_at_ms, client, difficulty, expected_text, completed, duration_ms,
+                wpm, accuracy, consistency_raw, consistency, required_min_wpm,
+                required_min_accuracy, required_min_consistency, met_requirements
+            ) VALUES (0, 'cli', 'normal', 'hi', 1, 300, 1, 1, 0, 100, 0, 0, 0, 1);",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let title: Option<String> = conn
+            .query_row("SELECT title FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(title, None);
+    }
+
+    #[test]
     fn records_session_options() {
         let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
         let metrics = sample_metrics();
@@ -985,6 +1027,7 @@ mod tests {
         runner.character('t');
         let context = SessionContext {
             client: "cli",
+            title: None,
             language: None,
             source: None,
             options: SessionOptions::default(),

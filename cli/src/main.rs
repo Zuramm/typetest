@@ -106,13 +106,16 @@ impl CliError {
     }
 }
 
-fn run_test(session: &mut TypingSession) -> Result<TestOutcome, CliError> {
+fn run_test(session: &mut TypingSession, title: Option<&str>) -> Result<TestOutcome, CliError> {
     let test = session.runner().expected().to_owned();
     let test_style = Style::new().magenta();
     let correct_style = Style::new();
     let incorrect_style = Style::new().red().underlined();
 
     let mut term = Term::stdout();
+    if let Some(title) = title {
+        write!(term, "{}\n\n", Style::new().bold().apply_to(title))?;
+    }
     write!(term, "{SAVE_CURSOR}")?;
     write!(term, "{}", test_style.apply_to(&test))?;
     write!(term, "{RESTORE_CURSOR}")?;
@@ -260,6 +263,10 @@ struct Args {
     #[arg(long, value_name = "MODE", value_parser = parse_header_mode, default_value = "auto")]
     header: HeaderMode,
 
+    /// Title shown above the test text and recorded in history. Used when the input header doesn't set it.
+    #[arg(long, value_name = "TEXT")]
+    title: Option<String>,
+
     /// Language of the test text, recorded in history. Used when the input header doesn't set it.
     #[arg(long, value_name = "NAME")]
     language: Option<String>,
@@ -343,6 +350,7 @@ fn run() -> Result<(), CliError> {
 
     let (header, input) = logic::split_header(&input, cli.header)?;
     let metadata = header.or(TestMetadata {
+        title: cli.title,
         language: cli.language,
         source: cli.source,
     });
@@ -388,7 +396,7 @@ fn run_test_with_requirement(
 ) -> Result<(), CliError> {
     let started_at = SystemTime::now();
     let mut session = TypingSession::new(test, options.rules);
-    let result = panic::catch_unwind(AssertUnwindSafe(|| run_test(&mut session)));
+    let result = panic::catch_unwind(AssertUnwindSafe(|| run_test(&mut session, metadata.title.as_deref())));
     let runner = session.runner();
     let (outcome, error) = match &result {
         Ok(Ok(outcome)) => (*outcome, None),
@@ -405,6 +413,7 @@ fn run_test_with_requirement(
         if let Some(store) = history {
             let context = SessionContext {
                 client: "cli",
+                title: metadata.title.as_deref(),
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),
                 options,

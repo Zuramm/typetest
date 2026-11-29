@@ -1,13 +1,16 @@
 use thiserror::Error;
 
-/// Descriptive information about a test text: what language it's in and where it came from.
+/// Descriptive information about a test text: a title to show above it, what language it's in
+/// and where it came from.
 ///
 /// Comes from an optional header at the top of the input (see [`split_header`]), with CLI
 /// flags as a fallback for whatever the header doesn't set (see [`TestMetadata::or`]). Purely
-/// informational: nothing in the rules/metrics engine looks at it, it's only recorded
-/// alongside the session.
+/// informational: nothing in the rules/metrics engine looks at it. Frontends display the title,
+/// and all of it is recorded alongside the session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TestMetadata {
+    /// Shown above the test text for its whole duration, e.g. progress through a practice plan.
+    pub title: Option<String>,
     pub language: Option<String>,
     pub source: Option<String>,
 }
@@ -17,6 +20,7 @@ impl TestMetadata {
     /// parsed header win and the flags fill in whatever it left out.
     pub fn or(self, fallback: TestMetadata) -> TestMetadata {
         TestMetadata {
+            title: self.title.or(fallback.title),
             language: self.language.or(fallback.language),
             source: self.source.or(fallback.source),
         }
@@ -54,7 +58,7 @@ pub enum HeaderError {
     #[error("input header line {line}: expected `key: value`")]
     InvalidLine { line: usize },
 
-    #[error("input header line {line}: unknown key {key:?} (use language or source)")]
+    #[error("input header line {line}: unknown key {key:?} (use title, language or source)")]
     UnknownKey { line: usize, key: String },
 
     #[error("input header line {line}: {key} has no value")]
@@ -123,6 +127,7 @@ fn parse_header(input: &str) -> Result<(TestMetadata, &str), HeaderError> {
         };
         let key = key.trim().to_ascii_lowercase();
         let slot = match key.as_str() {
+            "title" => &mut metadata.title,
             "language" => &mut metadata.language,
             "source" => &mut metadata.source,
             _ => return Err(HeaderError::UnknownKey { line: line_no, key }),
@@ -152,6 +157,7 @@ mod tests {
 
     fn meta(language: Option<&str>, source: Option<&str>) -> TestMetadata {
         TestMetadata {
+            title: None,
             language: language.map(str::to_owned),
             source: source.map(str::to_owned),
         }
@@ -170,6 +176,14 @@ mod tests {
         let (m, rest) = auto("language: english\nsource: The Hobbit\n\nhello world");
         assert_eq!(m, meta(Some("english"), Some("The Hobbit")));
         assert_eq!(rest, "hello world");
+    }
+
+    #[test]
+    fn parses_title() {
+        let (m, rest) = auto("title: Bigrams · batch 3/10\nlanguage: de\n\nhallo");
+        assert_eq!(m.title.as_deref(), Some("Bigrams · batch 3/10"));
+        assert_eq!(m.language.as_deref(), Some("de"));
+        assert_eq!(rest, "hallo");
     }
 
     #[test]
@@ -261,8 +275,17 @@ mod tests {
     #[test]
     fn header_wins_and_fallback_fills_gaps() {
         let header = meta(Some("english"), None);
-        let flags = meta(Some("german"), Some("cli"));
-        assert_eq!(header.or(flags), meta(Some("english"), Some("cli")));
+        let flags = TestMetadata {
+            title: Some("from flag".into()),
+            ..meta(Some("german"), Some("cli"))
+        };
+        assert_eq!(
+            header.or(flags),
+            TestMetadata {
+                title: Some("from flag".into()),
+                ..meta(Some("english"), Some("cli"))
+            }
+        );
     }
 
     #[test]
