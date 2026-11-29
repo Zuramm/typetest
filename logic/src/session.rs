@@ -1,7 +1,7 @@
 use crate::correction::current_word_has_errors;
 use crate::input_policy::{map_backspace, map_delete_word, map_key, InputRules, KeyAction, TypingState};
 use crate::runner::TestRunner;
-use crate::text::is_whitespace_char;
+use crate::text::{grapheme_count, is_whitespace_char};
 
 /// A keystroke after the frontend has mapped its own key events. Canceling is left to the
 /// frontend, since it ends the test without touching the typed input.
@@ -60,11 +60,12 @@ impl TypingSession {
         };
         let delete_word = self.rules.delete_word;
 
-        // The whole text is typed but its last word is wrong (see below): whitespace commits it
-        // as it is and ends the test, without recording a keystroke past the end of the text.
-        // Difficulty rules still apply, so in expert mode committing a wrong word fails.
+        // The text is typed to its end (or past it) but its last word is wrong (see below):
+        // whitespace commits it as it is and ends the test, without recording a keystroke past
+        // the end of the text. Difficulty rules still apply, so in expert mode committing a
+        // wrong word fails.
         if let (KeyAction::Accept, Keystroke::Char(c)) = (action, key) {
-            if is_whitespace_char(c) && self.runner.is_done() {
+            if is_whitespace_char(c) && self.typed_to_end() {
                 return Step::Done;
             }
         }
@@ -91,6 +92,12 @@ impl TypingSession {
         } else {
             Step::Changed
         }
+    }
+
+    /// Whether as many graphemes are typed as the text has, or more (extra letters at the end).
+    fn typed_to_end(&self) -> bool {
+        let (_, _, typed, _) = self.runner.correction();
+        grapheme_count(&typed) >= grapheme_count(self.runner.expected())
     }
 
     fn last_word_has_errors(&self) -> bool {
@@ -146,6 +153,21 @@ mod tests {
         type_str(&mut s, "ab cx");
         assert_eq!(s.key(Keystroke::Char(' ')), Step::Done);
         assert_eq!(s.runner().inputs(), inputs!["ab cx"].as_slice());
+    }
+
+    #[test]
+    fn whitespace_commits_last_word_with_many_mistakes() {
+        let mut s = session("ab cdef", InputRules::default());
+        type_str(&mut s, "ab xyzw");
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Done);
+    }
+
+    #[test]
+    fn whitespace_commits_last_word_typed_past_the_end() {
+        let mut s = session("ab cd", InputRules::default());
+        assert_eq!(type_str(&mut s, "ab cxyz"), Step::Changed);
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Done);
+        assert_eq!(s.runner().inputs(), inputs!["ab cxyz"].as_slice());
     }
 
     #[test]
