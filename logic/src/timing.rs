@@ -158,18 +158,42 @@ pub fn hits(timestamps: &[Instant], inputs: &[Input], reference: HitReference) -
     hits
 }
 
-/// Mean track position of all hits, for the pointer once the test is over.
-pub fn average(hits: &[Hit]) -> Option<f64> {
-    drift_of(hits)
+/// Where the pointer is: the mean of some hits' track positions and of their offsets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drift {
+    /// `-1.0` (early edge) to `1.0` (late edge).
+    pub position: f64,
+    /// Mean offset in ms; positive is late. In core mode, the mean change between intervals.
+    pub offset_ms: f64,
 }
 
-/// The drift pointer: mean track position of the last [`DRIFT_HITS`] hits.
-pub fn drift(hits: &[Hit]) -> Option<f64> {
-    drift_of(&hits[hits.len().saturating_sub(DRIFT_HITS)..])
+impl Drift {
+    /// The offset as shown over the pointer: `+12ms`, `-8ms` or `0ms`.
+    pub fn label(self) -> String {
+        match self.offset_ms.round() {
+            ms if ms > 0.0 => format!("+{ms}ms"),
+            ms if ms < 0.0 => format!("{ms}ms"),
+            _ => "0ms".to_owned(),
+        }
+    }
 }
 
-fn drift_of(hits: &[Hit]) -> Option<f64> {
-    (!hits.is_empty()).then(|| hits.iter().map(|hit| hit.position).sum::<f64>() / hits.len() as f64)
+/// The pointer once the test is over: the mean over all hits.
+pub fn average(hits: &[Hit]) -> Option<Drift> {
+    mean(hits)
+}
+
+/// The pointer while typing: the mean over the last [`DRIFT_HITS`] hits.
+pub fn drift(hits: &[Hit]) -> Option<Drift> {
+    mean(&hits[hits.len().saturating_sub(DRIFT_HITS)..])
+}
+
+fn mean(hits: &[Hit]) -> Option<Drift> {
+    let count = hits.len() as f64;
+    (!hits.is_empty()).then(|| Drift {
+        position: hits.iter().map(|hit| hit.position).sum::<f64>() / count,
+        offset_ms: hits.iter().map(|hit| hit.offset_ms).sum::<f64>() / count,
+    })
 }
 
 #[cfg(test)]
@@ -245,9 +269,22 @@ mod tests {
         let inputs = vec![Input::Character('a'); gaps.len() + 1];
         let hits = hits(&times(start, &gaps), &inputs, HitReference::cadence(60.0));
         // Only the last DRIFT_HITS (all 100 ms early, the early edge) count.
-        assert_eq!(drift(&hits), Some(-1.0));
-        // The average counts all: 20 at the late edge, 12 at the early one.
-        assert_eq!(average(&hits), Some((20.0 - 12.0) / 32.0));
+        let recent = drift(&hits).unwrap();
+        assert_eq!(recent.position, -1.0);
+        assert_eq!(recent.offset_ms.round(), -100.0);
+        // The average counts all: 20 at +100 ms (the late edge), 12 at -100 ms.
+        let all = average(&hits).unwrap();
+        assert_eq!(all.position, (20.0 - 12.0) / 32.0);
+        assert_eq!(all.offset_ms.round(), 25.0);
+    }
+
+    #[test]
+    fn drift_label_shows_signed_ms() {
+        let label = |offset_ms| Drift { position: 0.0, offset_ms }.label();
+        assert_eq!(label(12.4), "+12ms");
+        assert_eq!(label(-7.6), "-8ms");
+        assert_eq!(label(0.3), "0ms");
+        assert_eq!(label(-0.4), "0ms");
     }
 
     #[test]
