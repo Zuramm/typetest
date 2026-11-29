@@ -205,7 +205,7 @@ pub fn heatmap(reference: HitReference, hits: &[Hit]) -> Vec<Vec<HeatCell>> {
         let len = value.chars().count();
         if to + 2 + len <= width {
             text_cells(&mut bracket_row, to + 2, &value, label);
-        } else if from >= len + 1 {
+        } else if from > len {
             text_cells(&mut bracket_row, from - len - 1, &value, label);
         }
     }
