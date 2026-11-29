@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use logic::{
-    DeleteWordMode, Difficulty, HeaderMode, Input, InputKind, InputRules, TestMetrics, TestOutcome,
+    DeleteWordMode, Difficulty, HeaderMode, HitReference, Input, InputKind, InputRules, TestMetrics, TestOutcome,
     TestRequirements, TestRunner,
 };
 use rusqlite::{params, Connection, Transaction};
@@ -65,6 +65,8 @@ pub struct SessionOptions {
     pub random_words: Option<usize>,
     /// Speed of the pace caret shown during the test; `None` when it was off.
     pub pace_wpm: Option<f64>,
+    /// What the hit error bar measured against; `None` when it was off.
+    pub hit_reference: Option<HitReference>,
 }
 
 /// Everything known about one test, however it ended, handed to [`HistoryStore::record_session`].
@@ -108,7 +110,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -356,6 +358,12 @@ fn migrate_add_pace_wpm(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE sessions ADD COLUMN pace_wpm REAL;")
 }
 
+/// Version 8: adds the hit error bar's mode (`hit_error_bar`: cadence / core). NULL when it
+/// was off, including for every pre-v8 session. A cadence target is `pace_wpm`.
+fn migrate_add_hit_error_bar(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE sessions ADD COLUMN hit_error_bar TEXT;")
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -378,6 +386,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             4 => migrate_add_options_and_typed_position(&tx),
             5 => migrate_add_title(&tx),
             6 => migrate_add_pace_wpm(&tx),
+            7 => migrate_add_hit_error_bar(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -481,10 +490,11 @@ impl HistoryStore {
                 language, source, outcome, error,
                 delete_word_on_mistake, delete_word_on_backspace,
                 delete_word_mode, delete_word_stop_at_punctuation,
-                standardize_typography, header_mode, random_words, title, pace_wpm
+                standardize_typography, header_mode, random_words, title, pace_wpm,
+                hit_error_bar
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
             )",
             params![
                 data.started_at_ms as i64,
@@ -514,6 +524,7 @@ impl HistoryStore {
                 data.options.random_words.map(|words| words as i64),
                 data.title,
                 data.options.pace_wpm,
+                data.options.hit_reference.map(hit_reference_str),
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -640,6 +651,13 @@ fn header_mode_str(mode: HeaderMode) -> &'static str {
         HeaderMode::Never => "never",
         HeaderMode::Auto => "auto",
         HeaderMode::Always => "always",
+    }
+}
+
+fn hit_reference_str(reference: HitReference) -> &'static str {
+    match reference {
+        HitReference::Cadence { .. } => "cadence",
+        HitReference::Core => "core",
     }
 }
 
@@ -1009,14 +1027,18 @@ mod tests {
             header: HeaderMode::Never,
             random_words: Some(25),
             pace_wpm: Some(55.0),
+            hit_reference: Some(HitReference::cadence(55.0)),
         };
         let _ = store.record_session(&data).unwrap();
 
-        let pace_wpm: Option<f64> = store
+        let (pace_wpm, hit_error_bar): (Option<f64>, Option<String>) = store
             .conn
-            .query_row("SELECT pace_wpm FROM sessions", [], |r| r.get(0))
+            .query_row("SELECT pace_wpm, hit_error_bar FROM sessions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!(pace_wpm, Some(55.0));
+        assert_eq!(hit_error_bar.as_deref(), Some("cadence"));
 
         assert_eq!(
             session_options(&store),

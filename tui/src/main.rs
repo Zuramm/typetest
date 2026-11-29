@@ -11,7 +11,7 @@ use history::{default_history_path, HistoryStore, SessionContext, SessionOptions
 use logic::{
     default_config_path, generator, DeleteWordMode, Difficulty, InputCliOverrides,
     RequirementCliOverrides,
-    PaceCaret, SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestOutcome, TestRequirements,
+    HitErrorBar, PaceCaret, SettingsLookup, SettingsToml, HeaderMode, TestMetadata, TestOutcome, TestRequirements,
 };
 
 mod app;
@@ -182,6 +182,10 @@ struct Args {
     #[arg(long, value_name = "WPM", value_parser = parse_pace_caret)]
     pace_caret: Option<PaceCaret>,
 
+    /// Show a hit error bar under the text: on (against the pace caret's speed if set, else each previous keystroke), core (always against the previous keystroke), or off.
+    #[arg(long, value_name = "MODE", value_parser = parse_hit_error_bar)]
+    hit_error_bar: Option<HitErrorBar>,
+
     /// Parse a `key: value` metadata header at the top of the input: never, auto, or always.
     #[arg(long, value_name = "MODE", value_parser = parse_header_mode, default_value = "auto")]
     header: HeaderMode,
@@ -210,6 +214,10 @@ fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
 
 fn parse_delete_word_mode(s: &str) -> Result<DeleteWordMode, String> {
     DeleteWordMode::parse(s).ok_or_else(|| format!("unknown delete-word mode {s:?} (use text or expected)"))
+}
+
+fn parse_hit_error_bar(s: &str) -> Result<HitErrorBar, String> {
+    HitErrorBar::parse(s).ok_or_else(|| format!("unknown hit error bar mode {s:?} (use on, core, or off)"))
 }
 
 fn parse_pace_caret(s: &str) -> Result<PaceCaret, String> {
@@ -265,7 +273,7 @@ fn run() -> Result<(), TuiError> {
         delete_word_stop_at_punctuation: cli.delete_word_stop_at_punctuation,
     });
     settings.merge_text(cli.standardize_typography);
-    settings.merge_display(cli.pace_caret);
+    settings.merge_display(cli.pace_caret, cli.hit_error_bar);
     let requirements = settings.requirements();
     let rules = settings.input_rules();
 
@@ -315,6 +323,7 @@ fn run() -> Result<(), TuiError> {
         header: cli.header,
         random_words,
         pace_wpm: settings.pace_wpm(),
+        hit_reference: settings.hit_reference(),
     };
     run_test_with_requirement(&test, &metadata, &requirements, options, history.as_mut())?;
 
@@ -329,7 +338,13 @@ fn run_test_with_requirement(
     history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
     let started_at = SystemTime::now();
-    let mut model = Model::new(test, options.rules, metadata.title.clone(), options.pace_wpm);
+    let mut model = Model::new(
+        test,
+        options.rules,
+        metadata.title.clone(),
+        options.pace_wpm,
+        options.hit_reference,
+    );
     // Switched for the test only: restored before results print, also on cancel or panic.
     let layout = metadata.language.as_deref().and_then(keyboard::switch_for_language);
     let result = panic::catch_unwind(AssertUnwindSafe(|| app::run(&mut model)));

@@ -1,9 +1,10 @@
-use logic::{InputRules, TestRunner, TypingSession};
+use logic::{HitReference, InputRules, TestRunner, TypingSession};
 
 pub struct Model {
     session: TypingSession,
     title: Option<String>,
     pace_wpm: Option<f64>,
+    hit_reference: Option<HitReference>,
 }
 
 impl Model {
@@ -12,12 +13,19 @@ impl Model {
         rules: InputRules,
         title: Option<String>,
         pace_wpm: Option<f64>,
+        hit_reference: Option<HitReference>,
     ) -> Self {
         Self {
             session: TypingSession::new(test, rules),
             title,
             pace_wpm,
+            hit_reference,
         }
+    }
+
+    /// What the hit error bar measures against; `None` when it is off.
+    pub fn hit_reference(&self) -> Option<HitReference> {
+        self.hit_reference
     }
 
     /// Speed of the pace caret; `None` when it is off.

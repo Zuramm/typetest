@@ -1,13 +1,14 @@
-use ratatui::layout::{Alignment, Constraint, Layout, Position};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Paragraph;
 use std::time::Instant;
 
 use ratatui::Frame;
 
-use logic::pace_grapheme;
+use logic::{drift, hits, pace_grapheme};
 
 use super::display::{build_display, cursor_position, grapheme_cell, lines_for_wrap, PACE_STYLE};
+use super::hit_bar;
 use super::model::Model;
 
 const MAX_TEXT_WIDTH: u16 = 80;
@@ -66,6 +67,23 @@ pub fn view(frame: &mut Frame, model: &Model, now: Instant) {
         }
     }
 
+    // A blank row under the text, then the bar, centered; left out if it doesn't fit.
+    if let Some(reference) = model.hit_reference() {
+        let bar_y = text_area.bottom() + 1;
+        let full = frame.area();
+        if area.width >= hit_bar::WIDTH && bar_y + hit_bar::HEIGHT <= full.bottom() {
+            let bar = Rect::new(
+                area.x + (area.width - hit_bar::WIDTH) / 2,
+                bar_y,
+                hit_bar::WIDTH,
+                hit_bar::HEIGHT,
+            );
+            let runner = model.runner();
+            let hits = hits(runner.timestamps(), runner.inputs(), reference);
+            hit_bar::render(frame.buffer_mut(), bar, &hits, drift(&hits), now);
+        }
+    }
+
     let (col, row) = cursor_position(&parts, width);
     frame.set_cursor_position(Position::new(text_area.x + col, text_area.y + row));
 }
@@ -98,7 +116,7 @@ mod tests {
 
     #[test]
     fn title_is_on_the_top_row_and_text_below() {
-        let model = Model::new("abc", Default::default(), Some("batch 3".into()), None);
+        let model = Model::new("abc", Default::default(), Some("batch 3".into()), None, None);
         let rows = render(&model, 11, 5);
         assert_eq!(rows[0], "  batch 3  ");
         assert_eq!(rows[1].trim(), "");
@@ -107,7 +125,7 @@ mod tests {
 
     #[test]
     fn without_title_text_is_centered_in_the_whole_area() {
-        let model = Model::new("abc", Default::default(), None, None);
+        let model = Model::new("abc", Default::default(), None, None, None);
         let rows = render(&model, 11, 5);
         assert_eq!(rows[2].trim(), "abc");
     }
@@ -116,7 +134,7 @@ mod tests {
     fn pace_caret_starts_with_first_keystroke() {
         use std::time::Duration;
 
-        let mut model = Model::new("abcdef", Default::default(), None, Some(60.0));
+        let mut model = Model::new("abcdef", Default::default(), None, Some(60.0), None);
         let now = Instant::now();
         assert_eq!(render_at(&model, 6, 1, now).1, vec![]);
 
@@ -126,5 +144,22 @@ mod tests {
         assert_eq!(render_at(&model, 6, 1, start + Duration::from_millis(500)).1, vec![(2, 0)]);
         // Past the end of the text there is nothing to highlight.
         assert_eq!(render_at(&model, 6, 1, start + Duration::from_secs(5)).1, vec![]);
+    }
+
+    #[test]
+    fn hit_error_bar_sits_under_the_text() {
+        let model = Model::new("abc", Default::default(), None, None, Some(logic::HitReference::Core));
+        let rows = render(&model, 45, 7);
+        // Text centered on row 3, a blank row, then the pointer row and the track.
+        assert_eq!(rows[3].trim(), "abc");
+        assert_eq!(rows[4].trim(), "");
+        assert_eq!(rows[6].trim(), format!("{}┼{}", "─".repeat(20), "─".repeat(20)));
+    }
+
+    #[test]
+    fn hit_error_bar_is_left_out_when_too_narrow() {
+        let model = Model::new("abc", Default::default(), None, None, Some(logic::HitReference::Core));
+        let rows = render(&model, 30, 7);
+        assert!(rows.iter().all(|row| !row.contains('┼')));
     }
 }
