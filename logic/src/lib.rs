@@ -41,7 +41,7 @@ pub use settings::{
 };
 pub use text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, normalize, slice_from_grapheme, standardize_typography};
 pub use timing::{
-    drift, hits, Hit, HitErrorBar, HitReference, HitZone, ACCEPTABLE_SHARE, DRIFT_HITS, MAX_INTERVAL,
+    average, drift, hits, Hit, HitErrorBar, HitReference, HitZone, ACCEPTABLE_SHARE, DRIFT_HITS, MAX_INTERVAL,
     PERFECT_SHARE, TRACK_SHARE,
 };
 pub use wrap::{cursor_cell, wrap_line_ranges, wrap_line_starts, wrap_line_starts_for_text};

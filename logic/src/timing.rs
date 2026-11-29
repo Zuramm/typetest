@@ -59,6 +59,25 @@ impl HitReference {
             target_ms: 12_000.0 / wpm,
         }
     }
+
+    /// Offset at the track's edges in ms, for labelling them. `None` in core mode, where the
+    /// reference changes with every keystroke, so the edge is only fixed as a share.
+    pub fn edge_ms(self) -> Option<f64> {
+        match self {
+            Self::Cadence { target_ms } => Some(TRACK_SHARE * target_ms),
+            Self::Core => None,
+        }
+    }
+
+    /// Labels for the track's early and late edge: `-100ms`/`+100ms`, or `-50%`/`+50%` in
+    /// core mode.
+    pub fn edge_labels(self) -> (String, String) {
+        let edge = match self.edge_ms() {
+            Some(ms) => format!("{}ms", ms.round()),
+            None => format!("{}%", (TRACK_SHARE * 100.0).round()),
+        };
+        (format!("-{edge}"), format!("+{edge}"))
+    }
 }
 
 /// Zone boundaries and track half-width, as shares of the reference interval, so the bar feels
@@ -139,10 +158,18 @@ pub fn hits(timestamps: &[Instant], inputs: &[Input], reference: HitReference) -
     hits
 }
 
+/// Mean track position of all hits, for the pointer once the test is over.
+pub fn average(hits: &[Hit]) -> Option<f64> {
+    drift_of(hits)
+}
+
 /// The drift pointer: mean track position of the last [`DRIFT_HITS`] hits.
 pub fn drift(hits: &[Hit]) -> Option<f64> {
-    let recent = &hits[hits.len().saturating_sub(DRIFT_HITS)..];
-    (!recent.is_empty()).then(|| recent.iter().map(|hit| hit.position).sum::<f64>() / recent.len() as f64)
+    drift_of(&hits[hits.len().saturating_sub(DRIFT_HITS)..])
+}
+
+fn drift_of(hits: &[Hit]) -> Option<f64> {
+    (!hits.is_empty()).then(|| hits.iter().map(|hit| hit.position).sum::<f64>() / hits.len() as f64)
 }
 
 #[cfg(test)]
@@ -219,5 +246,17 @@ mod tests {
         let hits = hits(&times(start, &gaps), &inputs, HitReference::cadence(60.0));
         // Only the last DRIFT_HITS (all 100 ms early, the early edge) count.
         assert_eq!(drift(&hits), Some(-1.0));
+        // The average counts all: 20 at the late edge, 12 at the early one.
+        assert_eq!(average(&hits), Some((20.0 - 12.0) / 32.0));
+    }
+
+    #[test]
+    fn edge_labels_in_ms_for_cadence_and_share_for_core() {
+        assert_eq!(HitReference::cadence(60.0).edge_ms(), Some(100.0));
+        assert_eq!(
+            HitReference::cadence(60.0).edge_labels(),
+            ("-100ms".to_owned(), "+100ms".to_owned())
+        );
+        assert_eq!(HitReference::Core.edge_labels(), ("-50%".to_owned(), "+50%".to_owned()));
     }
 }
