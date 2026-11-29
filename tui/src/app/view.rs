@@ -149,18 +149,18 @@ mod tests {
     #[test]
     fn hit_error_bar_sits_under_the_text() {
         let model = Model::new("abc", Default::default(), None, None, Some(logic::HitReference::Core));
-        let rows = render(&model, 45, 9);
+        let rows = render(&model, 45, 11);
         // The text, a blank row, then the pointer row, the track and the labels.
         let text = rows.iter().position(|row| row.trim() == "abc").unwrap();
         assert_eq!(rows[text + 1].trim(), "");
-        assert!(rows[text + 3].contains('┼'));
-        assert_eq!(rows[text + 4].trim(), "-50%               0ms               +50%");
+        assert!(rows[text + 4].contains('┼'));
+        assert_eq!(rows[text + 5].trim(), "-50%               0ms               +50%");
     }
 
     #[test]
     fn hit_error_bar_is_left_out_when_too_narrow() {
         let model = Model::new("abc", Default::default(), None, None, Some(logic::HitReference::Core));
-        let rows = render(&model, 30, 8);
+        let rows = render(&model, 30, 11);
         assert!(rows.iter().all(|row| !row.contains('┼')));
     }
 }

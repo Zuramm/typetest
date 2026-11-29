@@ -1,18 +1,18 @@
-//! The hit error bar: three rows under the text, a drift pointer above a track whose middle is
-//! a keystroke exactly on time, and labels for the middle and the edges below. Early keystrokes
+//! The hit error bar: four rows under the text, the drift's value over its pointer, a track
+//! whose middle is a keystroke exactly on time, and labels for the middle and the edges below. Early keystrokes
 //! tick to the left, late ones to the right, and each tick fades out so the rhythm can be read
 //! peripherally. Unlabelled marks on the track show where each zone ends.
 
 use std::time::{Duration, Instant};
 
-use logic::{Hit, HitReference, HitZone, ACCEPTABLE_SHARE, PERFECT_SHARE, TRACK_SHARE};
+use logic::{Drift, Hit, HitReference, HitZone, ACCEPTABLE_SHARE, PERFECT_SHARE, TRACK_SHARE};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 
 /// Odd, so there is a middle column for 0 ms.
 pub const WIDTH: u16 = 41;
-pub const HEIGHT: u16 = 3;
+pub const HEIGHT: u16 = 4;
 const HALF: i32 = (WIDTH as i32 - 1) / 2;
 const FADE: Duration = Duration::from_millis(1500);
 
@@ -64,10 +64,11 @@ pub fn render(
     area: Rect,
     reference: HitReference,
     hits: &[Hit],
-    drift: Option<f64>,
+    drift: Option<Drift>,
     now: Instant,
 ) {
-    let track_y = area.y + 1;
+    let pointer_y = area.y + 1;
+    let track_y = area.y + 2;
     for col in 0..WIDTH {
         let (symbol, color) = if col as i32 == HALF {
             ("┼", Color::White)
@@ -79,7 +80,7 @@ pub fn render(
         set(buffer, area.x + col, track_y, symbol, color);
     }
 
-    let label_y = area.y + 2;
+    let label_y = area.y + 3;
     let (early, late) = reference.edge_labels();
     let label = Color::Rgb(FADED.0 * 2, FADED.1 * 2, FADED.2 * 2);
     write(buffer, area.x, label_y, &early, label);
@@ -105,7 +106,13 @@ pub fn render(
     }
 
     if let Some(drift) = drift {
-        set(buffer, area.x + column(drift), area.y, "▼", Color::White);
+        let col = column(drift.position);
+        set(buffer, area.x + col, pointer_y, "▼", Color::White);
+        // The value centered over the pointer, kept inside the bar.
+        let value = drift.label();
+        let len = value.chars().count() as u16;
+        let start = (col + 1).saturating_sub(len.div_ceil(2)).min(WIDTH - len);
+        write(buffer, area.x + start, area.y, &value, Color::White);
     }
 }
 
@@ -132,7 +139,7 @@ mod tests {
         }
     }
 
-    fn rows(hits: &[Hit], drift: Option<f64>, now: Instant) -> Vec<String> {
+    fn rows(hits: &[Hit], drift: Option<Drift>, now: Instant) -> Vec<String> {
         let area = Rect::new(0, 0, WIDTH, HEIGHT);
         let mut buffer = Buffer::empty(area);
         render(&mut buffer, area, HitReference::cadence(60.0), hits, drift, now);
@@ -150,24 +157,33 @@ mod tests {
             hit(now, 0.0, HitZone::Perfect),
             hit(now - Duration::from_secs(3), 1.0, HitZone::OffBeat),
         ];
-        let rows = rows(&hits, Some(0.25), now);
-        let track: Vec<char> = rows[1].chars().collect();
+        let rows = rows(&hits, Some(Drift { position: 0.25, offset_ms: 25.0 }), now);
+        let track: Vec<char> = rows[2].chars().collect();
         // A tick hides the zone-end mark under it.
         assert_eq!(track[0], '┆');
         assert_eq!(track[30], '│');
         assert_eq!(track[20], '┃');
         // Faded out completely: the track shows through.
         assert_eq!(track[40], '─');
-        assert_eq!(rows[0].chars().position(|c| c == '▼'), Some(25));
+        assert_eq!(rows[1].chars().position(|c| c == '▼'), Some(25));
+        assert_eq!(rows[0].find("+25ms"), Some(23));
     }
 
     #[test]
     fn empty_bar_shows_track_zone_ends_and_labels() {
         let rows = rows(&[], None, Instant::now());
         assert_eq!(rows[0].trim(), "");
+        assert_eq!(rows[1].trim(), "");
         // Zone ends at ±10% (4 columns from the middle) and ±25% (10 columns).
-        assert_eq!(rows[1], "──────────┴─────┴───┼───┴─────┴──────────");
-        assert_eq!(rows[2], "-100ms             0ms             +100ms");
+        assert_eq!(rows[2], "──────────┴─────┴───┼───┴─────┴──────────");
+        assert_eq!(rows[3], "-100ms             0ms             +100ms");
+    }
+
+    #[test]
+    fn value_stays_inside_the_bar_at_the_edges() {
+        let at = |position: f64, offset_ms: f64| rows(&[], Some(Drift { position, offset_ms }), Instant::now());
+        assert!(at(1.0, 140.0)[0].ends_with("+140ms"));
+        assert!(at(-1.0, -140.0)[0].starts_with("-140ms"));
     }
 
     #[test]
