@@ -141,6 +141,10 @@ struct StartScreen: View {
             }
         }
         .formStyle(.grouped)
+        // Sized to its content, so it never needs to scroll; the grouped style's measured
+        // height can come out a few points short, which left a tiny scroll range.
+        .scrollDisabled(true)
+        .scrollIndicators(.never)
         .frame(maxWidth: 460)
         .fixedSize(horizontal: false, vertical: true)
     }
