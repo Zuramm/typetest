@@ -44,8 +44,8 @@ mod history;
 
 #[derive(Debug, Error)]
 pub enum ProfileError {
-    #[error("no profile {key:?} in the config{}", available_list(available))]
-    NotFound { key: String, available: Vec<String> },
+    #[error("no profile {key:?} in the config\n\n{}", available_list(available))]
+    NotFound { key: String, available: Vec<ProfileSection> },
 
     #[error("profile {name:?} needs either `script` or `command`, not {what}")]
     InvalidEntry { name: String, what: &'static str },
@@ -63,12 +63,30 @@ pub enum ProfileError {
     SaveState { name: String, path: PathBuf, source: io::Error },
 }
 
-fn available_list(ids: &[String]) -> String {
-    if ids.is_empty() {
-        String::new()
+fn available_list(profiles: &[ProfileSection]) -> String {
+    if profiles.is_empty() {
+        "There are no [[profiles]] in the config.".to_owned()
     } else {
-        format!(" (profiles: {})", ids.join(", "))
+        format!("Profiles (--profile ID):\n{}", list(profiles))
     }
+}
+
+/// The profiles as aligned `id  name` lines, for help texts and errors. The name is left out
+/// where it is the same as the id.
+pub fn list(profiles: &[ProfileSection]) -> String {
+    let ids: Vec<String> = profiles.iter().map(ProfileSection::id).collect();
+    let width = ids.iter().map(|id| id.chars().count()).max().unwrap_or(0);
+    ids.iter()
+        .zip(profiles)
+        .map(|(id, profile)| {
+            if *id == profile.name {
+                format!("  {id}")
+            } else {
+                format!("  {id:<width$}  {}", profile.name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// How a test ended, as reported back to the script. Canceled tests end the profile instead.
@@ -270,7 +288,7 @@ impl Profile {
             .or_else(|| settings.profiles.iter().find(|entry| entry.name == key))
             .ok_or_else(|| ProfileError::NotFound {
                 key: key.to_owned(),
-                available: settings.profiles.iter().map(ProfileSection::id).collect(),
+                available: settings.profiles.clone(),
             })?;
         Self::from_entry(entry, config_dir, history_path, &state_dir())
     }
@@ -792,7 +810,12 @@ mod tests {
         assert!(state.join("bigrams.json").exists());
 
         let error = Profile::load(&settings, "nope", &dir.0, &dir.0).err().unwrap();
-        assert_eq!(error.to_string(), "no profile \"nope\" in the config (profiles: bigrams)");
+        assert_eq!(
+            error.to_string(),
+            "no profile \"nope\" in the config\n\nProfiles (--profile ID):\n  bigrams  Bigram ladder"
+        );
+        let none = Profile::load(&SettingsToml::default(), "x", &dir.0, &dir.0).err().unwrap();
+        assert!(none.to_string().ends_with("There are no [[profiles]] in the config."));
     }
 
     #[test]

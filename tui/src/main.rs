@@ -7,7 +7,7 @@ use std::process;
 use std::time::SystemTime;
 
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
     default_config_path, generator, DeleteWordMode, Difficulty, InputCliOverrides,
@@ -246,8 +246,34 @@ fn main() {
     }
 }
 
+/// The profiles of the config `--config`/`--no-config` point to, for the end of `--help`.
+/// Read from the raw arguments since clap needs the help text before it parses them; `None`
+/// when there are none or the config can't be read (the error then shows when it is loaded).
+fn profiles_help() -> Option<String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--no-config") {
+        return None;
+    }
+    let config = args.iter().enumerate().find_map(|(i, arg)| match arg.strip_prefix("--config=") {
+        Some(path) => Some(PathBuf::from(path)),
+        None if arg == "--config" => args.get(i + 1).map(PathBuf::from),
+        None => None,
+    });
+    let settings = SettingsToml::load(SettingsLookup {
+        config_path: config.as_deref(),
+        skip_file: false,
+    })
+    .ok()?;
+    (!settings.profiles.is_empty())
+        .then(|| format!("Profiles (--profile ID):\n{}", profiles::list(&settings.profiles)))
+}
+
 fn run() -> Result<(), TuiError> {
-    let cli = Args::parse();
+    let mut command = Args::command();
+    if let Some(help) = profiles_help() {
+        command = command.after_help(help);
+    }
+    let cli = Args::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
     if cli.profile.is_some() && cli.generate.is_some() {
         Args::command()
             .error(ErrorKind::ArgumentConflict, "--profile cannot be used with the random subcommand")
