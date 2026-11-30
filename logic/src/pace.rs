@@ -86,11 +86,13 @@ pub fn pace_position(elapsed: Duration, wpm: f64) -> f64 {
 }
 
 /// The pace caret's grapheme position in the test at `now`. `None` before the first keystroke,
-/// which starts the pace like it starts the test's clock; capped at the end of the text.
+/// which starts the pace like it starts the test's clock, and again once it reaches the end of
+/// the text, so the caret vanishes there.
 pub fn pace_grapheme(runner: &TestRunner, wpm: f64, now: Instant) -> Option<f64> {
     let start = *runner.timestamps().first()?;
     let end = grapheme_count(runner.expected()) as f64;
-    Some(pace_position(now.saturating_duration_since(start), wpm).min(end))
+    let position = pace_position(now.saturating_duration_since(start), wpm);
+    (position < end).then_some(position)
 }
 
 #[cfg(test)]
@@ -129,14 +131,17 @@ mod tests {
     }
 
     #[test]
-    fn starts_at_first_keystroke_and_stops_at_end() {
+    fn starts_at_first_keystroke_and_vanishes_at_end() {
         let mut runner = TestRunner::new("abcdef");
         assert_eq!(pace_grapheme(&runner, 60.0, Instant::now()), None);
 
         let start = Instant::now();
         runner.push(crate::input::Input::Character('a'), start);
         assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_millis(400)), Some(2.0));
-        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_secs(10)), Some(6.0));
+        // 60 wpm is 5 graphemes a second: on the last one at 1 s, past the end at 1.2 s.
+        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_secs(1)), Some(5.0));
+        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_millis(1200)), None);
+        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_secs(10)), None);
         // A `now` before the first keystroke (clock skew between callers) is the start.
         assert_eq!(pace_grapheme(&runner, 60.0, start - Duration::from_secs(1)), Some(0.0));
     }
