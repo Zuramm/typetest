@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::correction::{correct_input_naive, current_word_has_errors, current_word_is_empty, keystroke_kind};
+use crate::correction::{
+    correct_input_naive, current_word_has_errors, current_word_is_empty, keystroke_kind, word_display,
+};
 use crate::input::{DeleteWord, Input};
 use crate::text::is_whitespace_char;
 
@@ -99,8 +101,25 @@ pub struct TypingState<'a> {
 /// difficulty (failing the test), then stop on error.
 pub fn map_key(rules: &InputRules, state: &TypingState, c: char) -> KeyAction {
     if is_word_submit(c) {
-        if rules.delete_word_on_mistake && current_word_is_empty(state.expected, state.inputs) {
-            return KeyAction::Ignore;
+        // Whitespace before anything is typed in a word (at the start, or a second space) does
+        // nothing, unless the text has whitespace there: it would shift every letter, or skip
+        // the whole word.
+        if current_word_is_empty(state.expected, state.inputs) {
+            let wrong = match rules.correction {
+                CorrectionMode::Letter => letter_is_wrong(state.expected, state.inputs, c),
+                CorrectionMode::Word => {
+                    // A space there always counts as right (it skips to the next word), so ask
+                    // whether whitespace actually comes next.
+                    let display = word_display(state.expected, state.inputs);
+                    !display
+                        .graphemes
+                        .get(display.cursor)
+                        .is_some_and(|(_, g)| crate::text::is_whitespace_grapheme(g))
+                }
+            };
+            if wrong || rules.delete_word_on_mistake {
+                return KeyAction::Ignore;
+            }
         }
         let word_has_errors = current_word_has_errors(state.expected, state.inputs);
         if rules.delete_word_on_mistake && word_has_errors {
@@ -195,6 +214,24 @@ mod tests {
         InputRules {
             difficulty,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn whitespace_before_a_word_is_ignored_unless_the_text_has_it() {
+        for correction in [CorrectionMode::Letter, CorrectionMode::Word] {
+            let rules = InputRules {
+                correction,
+                ..Default::default()
+            };
+            assert_eq!(map_key(&rules, &state("the fox", &[]), ' '), KeyAction::Ignore, "{correction:?}");
+            let after_word = inputs!["the "];
+            assert_eq!(map_key(&rules, &state("the fox", &after_word), ' '), KeyAction::Ignore, "{correction:?}");
+            // A double space in the text is typed as one.
+            assert_eq!(map_key(&rules, &state("the  fox", &after_word), ' '), KeyAction::Accept, "{correction:?}");
+            // Ending a word with a space is what spaces are for.
+            let in_word = inputs!["th"];
+            assert_eq!(map_key(&rules, &state("the fox", &in_word), ' '), KeyAction::Accept, "{correction:?}");
         }
     }
 
