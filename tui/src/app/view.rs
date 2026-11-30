@@ -5,9 +5,9 @@ use std::time::Instant;
 
 use ratatui::Frame;
 
-use logic::{drift, hits, pace_grapheme};
+use logic::{build_display, drift, hits, pace_grapheme};
 
-use super::display::{build_display, cursor_position, grapheme_cell, lines_for_wrap, PACE_STYLE};
+use super::display::{cursor_position, grapheme_cell, lines_for_wrap, PACE_STYLE};
 use super::hit_bar;
 use super::model::Model;
 
