@@ -9,6 +9,7 @@ mod metrics;
 mod pace;
 mod runner;
 mod session;
+mod config_edit;
 mod library;
 mod settings;
 mod text;
@@ -41,6 +42,7 @@ pub use runner::{
     WordListError,
 };
 pub use session::{Keystroke, Step, TypingSession};
+pub use config_edit::{ConfigEditor, EditError, EntryKind, GeneralSettings};
 pub use library::{
     builtin_generators, check_arguments, with_defaults, Arguments, DrillSection, GeneratorSection, LibraryError,
     LibrarySection, OptionOverrides, ParameterSpec, ParameterValue, ProfileSection, RequirementsSpec, Resolved,
