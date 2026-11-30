@@ -81,8 +81,9 @@ impl HitReference {
 }
 
 /// Zone boundaries and track half-width, as shares of the reference interval, so the bar feels
-/// the same at any speed.
-pub const PERFECT_SHARE: f64 = 0.10;
+/// the same at any speed. Full widths: perfect 25%, acceptable 50%, the whole track 120%, so at
+/// 60 wpm (200 ms) the track ends at ±120 ms.
+pub const PERFECT_SHARE: f64 = 0.125;
 pub const ACCEPTABLE_SHARE: f64 = 0.25;
 pub const TRACK_SHARE: f64 = 0.60;
 
