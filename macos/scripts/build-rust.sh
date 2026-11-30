@@ -16,13 +16,10 @@ cd "$repo"
 target=target/macos
 export CARGO_TARGET_DIR="$target"
 
-if [ "${CONFIGURATION:-Debug}" = "Release" ]; then
-    profile=release
-    cargo build -p typetest-ffi --lib --release
-else
-    profile=debug
-    cargo build -p typetest-ffi --lib
-fi
+# Always optimized, also for the app's Debug configuration: unoptimized, the typing engine is
+# several times slower per keystroke (see `cargo run --release -p typetest-ffi --example bench`).
+profile=release
+cargo build -p typetest-ffi --lib --release
 
 cargo run -q -p typetest-ffi --bin uniffi-bindgen -- generate \
     --library "$target/$profile/libtypetest_ffi.dylib" \
