@@ -43,6 +43,7 @@ script that decides each test from the results of the previous ones:
 ```toml
 [[profiles]]
 name = "German news"
+id = "news"
 command = "./generate-quote.js --quotes dewiki.txt --min-length 50 --max-length 300"
 cwd = "~/Documents/typing"
 
@@ -52,8 +53,13 @@ script = "~/Documents/typing/profiles/thirty-minutes.lua"
 ```
 
 ```sh
-typetest-tui --profile "30 minutes"
+typetest-tui --profile news
+typetest-tui --profile 30-minutes
 ```
+
+`--profile` takes a profile's `id`; without one, the id is the name in lower case with other
+characters than letters and digits turned into `-` (the full name works too). The app shows
+the names. History records the id, and the profile's saved state is kept under it.
 
 Pressing Esc ends the profile. Relative paths are relative to the config file's directory, and
 commands run in `cwd` (by default the script's directory). A command's output may start with a
