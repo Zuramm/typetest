@@ -30,6 +30,11 @@ final class TypingModel {
     private(set) var notice: String?
     /// The running profile's name; `nil` for a test from a file.
     private(set) var profileName: String?
+    /// Minutes of typing after which a profile session ends; `nil` for no timer. Remembered
+    /// between launches.
+    var timerMinutes: Double? = UserDefaults.standard.object(forKey: "timerMinutes") as? Double {
+        didSet { UserDefaults.standard.set(timerMinutes, forKey: "timerMinutes") }
+    }
 
     /// Shown above the text for the whole test.
     private(set) var title: String?
@@ -96,7 +101,7 @@ final class TypingModel {
 
     func startProfile(_ profile: ProfileInfo) {
         do {
-            run = try ProfileRun(id: profile.id)
+            run = try ProfileRun(id: profile.id, timer: timerMinutes)
         } catch {
             notice = Self.message(for: error)
             return
@@ -120,7 +125,11 @@ final class TypingModel {
                 case .success(.test(let test)):
                     self.begin(test)
                 case .success(.finished):
-                    self.backToPicker(notice: "“\(run.name())” finished")
+                    if run.timerReached(), let minutes = self.timerMinutes {
+                        self.backToPicker(notice: "\(Int(minutes)) minutes typed: the timer ended “\(run.name())”")
+                    } else {
+                        self.backToPicker(notice: "“\(run.name())” finished")
+                    }
                 case .failure(let error):
                     self.backToPicker(notice: Self.message(for: error))
                 }

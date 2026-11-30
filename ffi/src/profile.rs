@@ -91,14 +91,16 @@ pub struct ProfileRun {
 impl ProfileRun {
     /// Loads the profile with the id `id` from `config.toml` and makes its directory the
     /// working directory, so the script's own relative paths agree with `exec` and
-    /// `read_lines`.
+    /// `read_lines`. With `timer`, the session ends after the test in which that many minutes
+    /// of typing are reached.
     #[uniffi::constructor]
-    pub fn new(id: String) -> Result<Self, FfiError> {
+    pub fn new(id: String, timer: Option<f64>) -> Result<Self, FfiError> {
         let settings = load_config()?;
         let config_path = logic::default_config_path();
         let config_dir = config_path.parent().unwrap_or(Path::new("."));
         let history_path = history::default_history_path();
-        let profile = profiles::Profile::load(&settings, &id, config_dir, &history_path).map_err(profile_error)?;
+        let mut profile = profiles::Profile::load(&settings, &id, config_dir, &history_path).map_err(profile_error)?;
+        profile.set_timer(timer).map_err(profile_error)?;
         std::env::set_current_dir(profile.cwd()).map_err(|e| FfiError::Profile {
             message: format!("failed to enter {}: {e}", profile.cwd().display()),
         })?;
@@ -123,6 +125,11 @@ impl ProfileRun {
     /// The display name.
     pub fn name(&self) -> String {
         self.name.clone()
+    }
+
+    /// Whether the timer ended the session.
+    pub fn timer_reached(&self) -> bool {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).profile.timer_reached()
     }
 
     /// Records how the current test ended (`None` if it was canceled) and ends the profile

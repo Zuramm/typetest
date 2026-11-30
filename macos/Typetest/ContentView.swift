@@ -75,6 +75,7 @@ struct ProfilePicker: View {
                         }
                     }
                 }
+                TimerPicker(model: model)
                 Text("⌘1 to ⌘9 · esc ends a profile")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -82,5 +83,24 @@ struct ProfilePicker: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// How long a profile session lasts: it ends after the test in which this much typing time is
+/// reached.
+struct TimerPicker: View {
+    @Bindable var model: TypingModel
+
+    private static let choices: [Double] = [5, 10, 15, 20, 30, 45, 60]
+
+    var body: some View {
+        Picker("Timer", selection: $model.timerMinutes) {
+            Text("Off").tag(Double?.none)
+            ForEach(Self.choices, id: \.self) { minutes in
+                Text("\(Int(minutes)) min").tag(Double?.some(minutes))
+            }
+        }
+        .pickerStyle(.menu)
+        .frame(width: 240)
     }
 }
