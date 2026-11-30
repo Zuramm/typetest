@@ -12,6 +12,11 @@
 //!   `{outcome = "done" | "failed", wpm, accuracy, consistency, duration, met_requirements}`
 //!   (accuracy and consistency in percent, duration in seconds). Fields left out come from
 //!   `config.toml`; `rules` and `requirements` take the keys of `[input]` and `[requirements]`.
+//!   With `retry = true` the same test repeats until it meets its requirements (`retry = 3`:
+//!   at most three attempts); the result then also has `attempts`.
+//! - `typed_minutes()` is the typing time of this run so far, and `minutes_limit` the
+//!   profile's `minutes` from the config (nil without one): the profile ends after the test
+//!   that reaches it.
 //! - `status(text)` sets the title of the following tests that don't set their own.
 //! - `exec(command)` runs a shell command in the profile's directory and returns its output;
 //!   a failing command is an error.
@@ -41,6 +46,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod history;
+
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Error)]
 pub enum ProfileError {
@@ -247,14 +254,39 @@ local status = nil
 function typetest.status(text)
   status = text
 end
+-- Yields the test to the frontend. With `retry`, the same test is run again until it meets
+-- its requirements (`retry = true`), or at most that many times (`retry = 3`); the result is
+-- the last attempt's, with `attempts` added.
 function typetest.run(spec)
   if type(spec) ~= "table" then
     error("typetest.run expects a table like {text = ...}", 2)
   end
-  if spec.title == nil then
-    spec.title = status
+  local retry = spec.retry
+  if retry ~= nil and type(retry) ~= "boolean"
+      and not (math.type(retry) == "integer" and retry > 0) then
+    error("typetest.run: retry must be true, false or a positive number of attempts", 2)
   end
-  return coroutine.yield(spec)
+  local test = {}
+  for key, value in pairs(spec) do
+    if key ~= "retry" then test[key] = value end
+  end
+  if test.title == nil then
+    test.title = status
+  end
+  local title = test.title
+  local attempts = 0
+  while true do
+    attempts = attempts + 1
+    if attempts > 1 then
+      test.title = (title and title .. " · " or "") .. "attempt " .. attempts
+    end
+    local result = coroutine.yield(test)
+    result.attempts = attempts
+    if not retry or result.met_requirements
+        or (math.type(retry) == "integer" and attempts >= retry) then
+      return result
+    end
+  end
 end
 "#;
 
@@ -270,6 +302,10 @@ const STATE_KEY: &str = "typetest_state";
 pub struct Profile {
     name: String,
     id: String,
+    /// `minutes` from the config: the profile ends once this much is typed in this run.
+    minutes_limit: Option<f64>,
+    /// Typing time of this run so far, in seconds (first to last keystroke of each test).
+    typed_seconds: Arc<Mutex<f64>>,
     cwd: PathBuf,
     lua: Lua,
     thread: Thread,
@@ -327,6 +363,16 @@ impl Profile {
 
         let lua = Lua::new();
         let typetest = api(&lua, &cwd, history_path).map_err(lua_error)?;
+        let typed_seconds = Arc::new(Mutex::new(0.0));
+        let typed = typed_seconds.clone();
+        typetest
+            .set(
+                "typed_minutes",
+                lua.create_function(move |_, ()| Ok(*typed.lock().unwrap_or_else(|e| e.into_inner()) / 60.0))
+                    .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+        typetest.set("minutes_limit", entry.minutes).map_err(lua_error)?;
         if let Some(command) = &entry.command {
             typetest.set("command", command.as_str()).map_err(lua_error)?;
         }
@@ -357,6 +403,8 @@ impl Profile {
         Ok(Self {
             name,
             id,
+            minutes_limit: entry.minutes,
+            typed_seconds,
             cwd,
             lua,
             thread,
@@ -380,12 +428,20 @@ impl Profile {
     }
 
     /// Runs the script until it asks for the next test or finishes. Pass `None` to start and
-    /// the previous test's result afterwards.
+    /// the previous test's result afterwards. Once the profile's `minutes` are typed, it
+    /// finishes without resuming the script.
     pub fn next(&mut self, base: &SettingsToml, result: Option<TestResult>) -> Result<Step, ProfileError> {
         let lua_error = |source| ProfileError::Lua {
             name: self.name.clone(),
             source,
         };
+        if let Some(result) = &result {
+            let mut typed = self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner());
+            *typed += result.duration;
+            if self.minutes_limit.is_some_and(|minutes| *typed >= minutes * 60.0) {
+                return Ok(Step::Finished);
+            }
+        }
         let value: Value = match result {
             None => self.thread.resume(()),
             Some(result) => {
@@ -687,6 +743,64 @@ mod tests {
         assert_eq!(second.settings.pace_wpm(), Some(50.0));
 
         assert!(matches!(profile.next(&base, Some(done(70.0))), Ok(Step::Finished)));
+    }
+
+    fn result_with(met: bool, duration: f64) -> TestResult {
+        TestResult {
+            met_requirements: met,
+            duration,
+            ..done(50.0)
+        }
+    }
+
+    #[test]
+    fn retry_repeats_a_test_until_it_meets_its_requirements() {
+        let dir = Dir::new("retry");
+        dir.write(
+            "p.lua",
+            r#"
+            local r = typetest.run{ text = "same", title = "t", requirements = { min_wpm = 80 }, retry = true }
+            typetest.run{ text = "attempts " .. r.attempts }
+            local capped = typetest.run{ text = "capped", retry = 2 }
+            typetest.run{ text = "capped after " .. capped.attempts }
+            "#,
+        );
+        let base = SettingsToml::default();
+        let mut profile = load(&dir, &script_entry("p.lua"));
+        let first = expect_test(profile.next(&base, None));
+        assert_eq!((first.text.as_str(), first.metadata.title.as_deref()), ("same", Some("t")));
+        assert_eq!(first.settings.requirements().min_wpm, 80.0);
+        let again = expect_test(profile.next(&base, Some(result_with(false, 1.0))));
+        assert_eq!((again.text.as_str(), again.metadata.title.as_deref()), ("same", Some("t · attempt 2")));
+        let third = expect_test(profile.next(&base, Some(result_with(false, 1.0))));
+        assert_eq!(third.metadata.title.as_deref(), Some("t · attempt 3"));
+        assert_eq!(expect_test(profile.next(&base, Some(result_with(true, 1.0)))).text, "attempts 3");
+
+        assert_eq!(expect_test(profile.next(&base, Some(done(1.0)))).text, "capped");
+        expect_test(profile.next(&base, Some(result_with(false, 1.0))));
+        assert_eq!(expect_test(profile.next(&base, Some(result_with(false, 1.0)))).text, "capped after 2");
+    }
+
+    #[test]
+    fn minutes_end_the_profile_after_the_test_that_reaches_them() {
+        let dir = Dir::new("minutes");
+        dir.write(
+            "p.lua",
+            r#"
+            while true do
+              typetest.run{ text = ("%.1f of %d"):format(typetest.typed_minutes(), typetest.minutes_limit) }
+            end
+            "#,
+        );
+        let entry = ProfileSection {
+            minutes: Some(2.0),
+            ..script_entry("p.lua")
+        };
+        let base = SettingsToml::default();
+        let mut profile = load(&dir, &entry);
+        assert_eq!(expect_test(profile.next(&base, None)).text, "0.0 of 2");
+        assert_eq!(expect_test(profile.next(&base, Some(result_with(true, 90.0)))).text, "1.5 of 2");
+        assert!(matches!(profile.next(&base, Some(result_with(true, 40.0))), Ok(Step::Finished)));
     }
 
     #[test]
