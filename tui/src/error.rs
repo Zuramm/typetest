@@ -46,7 +46,7 @@ pub enum TuiError {
     Header(#[from] HeaderError),
 
     #[error(transparent)]
-    Profile(#[from] profiles::ProfileError),
+    Run(#[from] profiles::RunError),
 }
 
 impl From<RequirementError> for TuiError {
@@ -80,7 +80,7 @@ impl TuiError {
             | TuiError::NoWords
             | TuiError::Settings(_)
             | TuiError::Header(_)
-            | TuiError::Profile(_) => 2,
+            | TuiError::Run(_) => 2,
             TuiError::Canceled => 130,
             TuiError::DifficultyFailed => 13,
             TuiError::WpmTooLow { .. } => 10,

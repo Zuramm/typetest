@@ -45,6 +45,10 @@ struct Filter {
     since: Option<f64>,
     before: Option<f64>,
     profile: Option<String>,
+    source: Option<String>,
+    generator: Option<String>,
+    drill: Option<String>,
+    suite: Option<i64>,
     title: Option<String>,
     client: Option<String>,
     outcome: Option<String>,
@@ -52,12 +56,15 @@ struct Filter {
     limit: Option<u32>,
 }
 
+/// Columns newer databases have; older ones read as NULL.
+const OPTIONAL_COLUMNS: [&str; 8] = ["profile", "title", "language", "source", "generator", "drill", "suite", "suite_title"];
+
 impl Filter {
     /// The WHERE clause. Filtering on a column the database doesn't have yet (`profile`,
-    /// `title`) matches nothing rather than failing.
+    /// `generator`, ...) matches nothing rather than failing.
     fn sql_for(&self, connection: &Connection) -> Result<(String, Vec<Sql>), String> {
         let (mut filter, params) = self.sql();
-        for column in ["profile", "title"] {
+        for column in OPTIONAL_COLUMNS {
             if column_or_null(connection, column)?.starts_with("NULL") {
                 filter = filter.replace(&format!("{column} = ?"), "NULL = ?");
             }
@@ -80,6 +87,9 @@ impl Filter {
         }
         for (column, value) in [
             ("profile", &self.profile),
+            ("source", &self.source),
+            ("generator", &self.generator),
+            ("drill", &self.drill),
             ("title", &self.title),
             ("client", &self.client),
             ("outcome", &self.outcome),
@@ -87,6 +97,9 @@ impl Filter {
             if let Some(value) = value {
                 add(&format!("{column} = ?"), Sql::Text(value.clone()));
             }
+        }
+        if let Some(suite) = self.suite {
+            add("suite = ?", Sql::Integer(suite));
         }
         if let Some(completed) = self.completed {
             add("completed = ?", Sql::Integer(completed as i64));
@@ -118,6 +131,10 @@ struct SessionRow {
     title: Option<String>,
     language: Option<String>,
     source: Option<String>,
+    generator: Option<String>,
+    drill: Option<String>,
+    suite: Option<i64>,
+    suite_title: Option<String>,
     difficulty: String,
     text: String,
 }
@@ -137,7 +154,7 @@ fn column_or_null(connection: &Connection, column: &str) -> Result<String, Strin
 
 fn sessions(connection: &Connection, filter: &Filter) -> Result<Vec<SessionRow>, String> {
     let (filter_sql, mut params) = filter.sql_for(connection)?;
-    let optional = ["profile", "title", "language", "source"]
+    let optional = OPTIONAL_COLUMNS
         .iter()
         .map(|column| column_or_null(connection, column))
         .collect::<Result<Vec<_>, _>>()?
@@ -169,8 +186,12 @@ fn sessions(connection: &Connection, filter: &Filter) -> Result<Vec<SessionRow>,
                 title: r.get(11)?,
                 language: r.get(12)?,
                 source: r.get(13)?,
-                difficulty: r.get(14)?,
-                text: r.get(15)?,
+                generator: r.get(14)?,
+                drill: r.get(15)?,
+                suite: r.get(16)?,
+                suite_title: r.get(17)?,
+                difficulty: r.get(18)?,
+                text: r.get(19)?,
             })
         })
         .map_err(|e| e.to_string())?;

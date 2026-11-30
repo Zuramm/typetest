@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::input::{DeleteWord, DeleteWordMode};
+use crate::library::{DrillSection, GeneratorSection, LibrarySection, ProfileSection, SourceSection};
 use crate::input_policy::{CorrectionMode, Difficulty, InputRules, StopOnError};
 use crate::pace::PaceCaret;
 use crate::timing::{HitErrorBar, HitReference};
@@ -71,50 +72,6 @@ pub struct DisplaySection {
     pub hit_error_bar: HitErrorBar,
 }
 
-/// One `[[profiles]]` entry: a named practice routine, either a Lua `script` or a shell
-/// `command` whose output is the test text, repeated until canceled.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProfileSection {
-    /// Shown in the app and in errors.
-    pub name: String,
-    /// Short name for the command line (`--profile ID`), history and the saved state; derived
-    /// from `name` when left out, see [`ProfileSection::id`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// Working directory for the profile; defaults to the script's directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<PathBuf>,
-}
-
-impl ProfileSection {
-    /// The explicit `id`, or `name` lowercased with every run of other characters than letters
-    /// and digits turned into one `-`: "10k mixed 70/30" is `10k-mixed-70-30`.
-    pub fn id(&self) -> String {
-        if let Some(id) = &self.id {
-            return id.clone();
-        }
-        let mut id = String::new();
-        for c in self.name.chars().flat_map(char::to_lowercase) {
-            if c.is_alphanumeric() {
-                id.push(c);
-            } else if !id.is_empty() && !id.ends_with('-') {
-                id.push('-');
-            }
-        }
-        id.trim_end_matches('-').to_owned()
-    }
-
-    /// Whether `key` (from `--profile`) means this entry: its id, or its full name.
-    pub fn is(&self, key: &str) -> bool {
-        self.id() == key || self.name == key
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct SettingsToml {
     #[serde(default)]
@@ -127,8 +84,20 @@ pub struct SettingsToml {
     pub text: TextSection,
     #[serde(default)]
     pub display: DisplaySection,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub library: LibrarySection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generators: Vec<GeneratorSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drills: Vec<DrillSection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<ProfileSection>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 pub struct SettingsLookup<'a> {
@@ -152,6 +121,16 @@ pub struct InputCliOverrides {
     pub delete_word_stop_at_punctuation: bool,
     pub stop_on_error: Option<StopOnError>,
     pub correction: Option<CorrectionMode>,
+}
+
+/// `~/x` from the home directory, a relative path from `base`.
+pub fn expand_home(base: &Path, path: &Path) -> PathBuf {
+    if let Ok(rest) = path.strip_prefix("~") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    base.join(path)
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -184,6 +163,12 @@ pub enum SettingsError {
         source: toml::de::Error,
     },
 
+    #[error("invalid library in config at {}", path.display())]
+    Library {
+        path: PathBuf,
+        source: Box<crate::library::LibraryError>,
+    },
+
     #[error("failed to serialize config")]
     Serialize(#[from] toml::ser::Error),
 }
@@ -211,10 +196,27 @@ impl SettingsToml {
             Err(source) => return Err(SettingsError::Read { path, source }),
         };
 
-        toml::from_str(&contents).map_err(|source| SettingsError::Parse {
-            path: Some(path),
+        let settings: Self = toml::from_str(&contents).map_err(|source| SettingsError::Parse {
+            path: Some(path.clone()),
             source,
-        })
+        })?;
+        settings
+            .check_library()
+            .map_err(|source| SettingsError::Library {
+                path,
+                source: Box::new(source),
+            })?;
+        Ok(settings)
+    }
+
+    /// The directory relative paths of the library start from: `[library] dir`, else the
+    /// directory of the config file at `config_path`.
+    pub fn library_dir(&self, config_path: &Path) -> PathBuf {
+        let config_dir = config_path.parent().unwrap_or(Path::new("."));
+        match &self.library.dir {
+            Some(dir) => expand_home(config_dir, dir),
+            None => config_dir.to_owned(),
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
@@ -408,29 +410,6 @@ min_wpm = 60
     }
 
     #[test]
-    fn profiles_list() {
-        let settings: SettingsToml = toml::from_str(
-            r#"
-[[profiles]]
-name = "30 minutes"
-script = "~/typing/thirty.lua"
-
-[[profiles]]
-name = "German news"
-command = "./gen.sh de 40"
-cwd = "~/typing"
-"#,
-        )
-        .unwrap();
-        assert_eq!(settings.profiles.len(), 2);
-        assert_eq!(settings.profiles[0].id(), "30-minutes");
-        assert!(settings.profiles[1].is("German news") && settings.profiles[1].is("german-news"));
-        assert_eq!(settings.profiles[0].script.as_deref(), Some(Path::new("~/typing/thirty.lua")));
-        assert_eq!(settings.profiles[1].command.as_deref(), Some("./gen.sh de 40"));
-        assert!(toml::from_str::<SettingsToml>("[[profiles]]\nname = \"x\"\nscirpt = \"a\"").is_err());
-    }
-
-    #[test]
     fn correction_mode_from_file_and_flag() {
         let mut settings: SettingsToml = toml::from_str("[input]\ncorrection = \"word\"").unwrap();
         assert_eq!(settings.input_rules().correction, CorrectionMode::Word);
@@ -452,20 +431,6 @@ cwd = "~/typing"
         });
         assert_eq!(settings.input_rules().stop_on_error, StopOnError::Letter);
         assert!(toml::from_str::<SettingsToml>("[input]\nstop_on_error = \"yes\"").is_err());
-    }
-
-    #[test]
-    fn profile_ids() {
-        let entry = |name: &str, id: Option<&str>| ProfileSection {
-            name: name.into(),
-            id: id.map(Into::into),
-            ..Default::default()
-        };
-        assert_eq!(entry("10k mixed 70/30", None).id(), "10k-mixed-70-30");
-        assert_eq!(entry("  Wikipedia DE!", None).id(), "wikipedia-de");
-        assert_eq!(entry("Übung", None).id(), "übung");
-        assert_eq!(entry("Wikipedia DE", Some("wiki-de")).id(), "wiki-de");
-        assert!(entry("Wikipedia DE", Some("wiki-de")).is("Wikipedia DE"));
     }
 
     #[test]

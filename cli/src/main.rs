@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use clap::{Parser, Subcommand};
 use console::{Style, Term};
-use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
+use history::{default_history_path, HistoryStore, Origin, SessionContext, SessionOptions};
 use logic::{
     build_display, default_config_path, generator, CorrectionMode, StopOnError, DeleteWordMode, Difficulty, HeaderError,
     InputCliOverrides, InputKind, Keystroke, RequirementCliOverrides, RequirementError, SettingsError,
@@ -451,7 +451,7 @@ fn run_test_with_requirement(
         if let Some(store) = history {
             let context = SessionContext {
                 client: "cli",
-                profile: None,
+                origin: Origin::default(),
                 title: metadata.title.as_deref(),
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),

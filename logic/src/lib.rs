@@ -9,6 +9,7 @@ mod metrics;
 mod pace;
 mod runner;
 mod session;
+mod library;
 mod settings;
 mod text;
 mod timing;
@@ -40,8 +41,13 @@ pub use runner::{
     WordListError,
 };
 pub use session::{Keystroke, Step, TypingSession};
+pub use library::{
+    builtin_generators, check_arguments, with_defaults, Arguments, DrillSection, GeneratorSection, LibraryError,
+    LibrarySection, OptionOverrides, ParameterSpec, ParameterValue, ProfileSection, RequirementsSpec, Resolved,
+    RulesSpec, Selection, SourceSection, DEFAULT_GENERATOR,
+};
 pub use settings::{
-    default_config_path, DisplaySection, InputCliOverrides, InputSection, ProfileSection, RequirementCliOverrides,
+    default_config_path, expand_home, DisplaySection, InputCliOverrides, InputSection, RequirementCliOverrides,
     RequirementsSection, SettingsError, SettingsLookup, SettingsToml, TextSection,
 };
 pub use text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grapheme, normalize, slice_from_grapheme, standardize_typography};
