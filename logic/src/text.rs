@@ -32,10 +32,6 @@ pub fn graphemes(s: &str) -> Vec<&str> {
     s.graphemes(true).collect()
 }
 
-pub fn grapheme_at(s: &str, index: usize) -> Option<&str> {
-    s.graphemes(true).nth(index)
-}
-
 pub fn grapheme_byte_range(s: &str, index: usize) -> Option<Range<usize>> {
     let mut start = 0usize;
     for (i, g) in s.graphemes(true).enumerate() {
@@ -124,22 +120,6 @@ fn is_word_like(segment: &str) -> bool {
     segment.chars().any(char::is_alphanumeric)
 }
 
-pub fn remove_last_grapheme(text: &mut String) -> Option<String> {
-    let count = grapheme_count(text);
-    if count == 0 {
-        return None;
-    }
-
-    let byte_start = text
-        .graphemes(true)
-        .take(count - 1)
-        .map(str::len)
-        .sum::<usize>();
-    let removed = text[byte_start..].to_string();
-    text.truncate(byte_start);
-    Some(removed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,13 +148,6 @@ mod tests {
         assert_eq!(grapheme_count("é"), 1);
         assert_eq!(grapheme_count("e\u{0301}"), 1);
         assert_eq!(grapheme_count("café"), 4);
-    }
-
-    #[test]
-    fn remove_last_grapheme_works() {
-        let mut text = normalize("café");
-        assert_eq!(super::remove_last_grapheme(&mut text).as_deref(), Some("é"));
-        assert_eq!(text, "caf");
     }
 
     fn last_word(s: &str) -> &str {
