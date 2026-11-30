@@ -143,6 +143,12 @@ pub struct HitEdgeLabels {
 }
 
 /// Labels for the hit error bar's edges, see [`logic::HitReference::edge_labels`].
+/// Seconds as `m:ss`, like the TUI's timer.
+#[uniffi::export]
+pub fn clock(seconds: f64) -> String {
+    logic::clock(seconds)
+}
+
 #[uniffi::export]
 pub fn hit_edge_labels(reference: HitReference) -> HitEdgeLabels {
     let (early, late) = logic::HitReference::from(reference).edge_labels();
@@ -434,6 +440,11 @@ impl Session {
 
     /// `None` before the first keystroke, when there is nothing to measure (like the CLI and
     /// TUI, which print no result then).
+    /// Seconds from the first to the last keystroke so far.
+    pub fn typed_seconds(&self) -> f64 {
+        logic::test_duration(self.lock().runner().timestamps()).as_secs_f64()
+    }
+
     pub fn metrics(&self) -> Option<Metrics> {
         let session = self.lock();
         let runner = session.runner();

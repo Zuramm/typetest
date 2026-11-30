@@ -45,6 +45,13 @@ final class TypingModel {
         didSet { UserDefaults.standard.set(timerMinutes, forKey: "timerMinutes") }
     }
 
+    /// Typing time of the run so far against its timer, `m:ss / m:ss`; `nil` without one.
+    private(set) var timerText: String?
+    /// Typing time of the run's earlier tests, in seconds.
+    @ObservationIgnored private var typedBefore = 0.0
+    /// The running run's timer in minutes.
+    @ObservationIgnored private var runTimer: Double?
+
     /// Shown above the text for the whole test.
     private(set) var title: String?
     /// Language of the test text.
@@ -208,6 +215,7 @@ final class TypingModel {
             return
         }
         runName = run?.name()
+        runTimer = timerMinutes
         notice = nil
         advance(nil)
     }
@@ -241,6 +249,7 @@ final class TypingModel {
     }
 
     private func begin(_ test: ProfileTest) {
+        typedBefore = run?.typedSeconds() ?? 0
         start(
             session: test.session,
             title: test.title,
@@ -255,6 +264,8 @@ final class TypingModel {
         run = nil
         session = nil
         runName = nil
+        runTimer = nil
+        timerText = nil
         self.notice = notice
         screen = .picker
         refreshLibrary()
@@ -321,6 +332,7 @@ final class TypingModel {
         self.hitReference = hitReference
         hitEdgeLabels = hitReference.map { Typetest.hitEdgeLabels(reference: $0) }
         display = session.display()
+        updateTimer(session)
         state = .typing
         metrics = nil
         finalHitBar = nil
@@ -368,7 +380,14 @@ final class TypingModel {
         apply(session.deleteWord(), session)
     }
 
+    private func updateTimer(_ session: Session) {
+        timerText = runTimer.map { "\(clock(seconds: typedBefore + session.typedSeconds())) / \(clock(seconds: $0 * 60))" }
+    }
+
     private func apply(_ step: Step, _ session: Session) {
+        if step != .unchanged {
+            updateTimer(session)
+        }
         switch step {
         case .unchanged:
             return

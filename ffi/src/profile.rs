@@ -319,6 +319,11 @@ impl ProfileRun {
         self.name.clone()
     }
 
+    /// Typing time of the run's finished tests, in seconds.
+    pub fn typed_seconds(&self) -> f64 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).run.typed_seconds()
+    }
+
     /// Whether the timer ended the session.
     pub fn timer_reached(&self) -> bool {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).run.timer_reached()

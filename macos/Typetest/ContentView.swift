@@ -26,12 +26,24 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .test:
                 VStack(spacing: 24) {
-                    if let title = model.title {
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                    if model.title != nil || model.timerText != nil {
+                        ZStack {
+                            if let title = model.title {
+                                Text(title)
+                                    .font(.headline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(.horizontal, 110)
+                            }
+                            if let timer = model.timerText {
+                                Text(timer)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .help("Typing time of this run / its timer")
+                            }
+                        }
                     }
                     TypingView(model: model)
                     if model.state != .typing {
