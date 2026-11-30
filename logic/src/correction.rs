@@ -197,6 +197,10 @@ pub fn correct_input_naive(
 struct WordReplay {
     positions: Vec<usize>,
     kinds: Vec<InputKind>,
+    /// Every typed grapheme's verdict when it was typed (and the letters a space skipped), in
+    /// typing order and never undone by deletes, like [`correct_input_naive`] reports them.
+    log_positions: Vec<usize>,
+    log_kinds: Vec<InputKind>,
     typed: String,
     expected_pos: usize,
     expected_graphemes: Vec<String>,
@@ -216,6 +220,8 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
     let mut kinds = Vec::<InputKind>::new();
     let mut expected_pos = 0usize;
     let mut steps = Vec::<Step>::new();
+    let mut log_positions = Vec::<usize>::new();
+    let mut log_kinds = Vec::<InputKind>::new();
 
     let undo = |steps: &mut Vec<Step>,
                     positions: &mut Vec<usize>,
@@ -289,7 +295,15 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
                     text.append(c)
                 } else {
                     let commit = text.append(c);
-                    if commit.is_added() {
+                    let at_word_end = expected_graphemes
+                        .get(expected_pos)
+                        .is_some_and(|g| is_whitespace_grapheme(g));
+                    if commit.is_added() && at_word_end {
+                        // A letter past the end of the word is extra and stays in this word,
+                        // so the space after it still finds the next word.
+                        positions.push(expected_pos);
+                        kinds.push(InputKind::Additional);
+                    } else if commit.is_added() {
                         push_correction(
                             &mut positions,
                             &mut kinds,
@@ -313,7 +327,15 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
                 };
 
                 if commit.is_added() {
+                    log_positions.extend_from_slice(&positions[step.kinds_len..]);
+                    log_kinds.extend_from_slice(&kinds[step.kinds_len..]);
                     steps.push(step);
+                } else if let (Some(&position), Some(&kind)) = (positions.last(), kinds.last()) {
+                    // A combining mark changed the last grapheme.
+                    if let (Some(last_position), Some(last_kind)) = (log_positions.last_mut(), log_kinds.last_mut()) {
+                        *last_position = position;
+                        *last_kind = kind;
+                    }
                 }
             }
             Input::DeleteLetter => {
@@ -333,6 +355,8 @@ fn replay_input_words(expected: &str, inputs: &[Input]) -> WordReplay {
     WordReplay {
         positions,
         kinds,
+        log_positions,
+        log_kinds,
         typed: text.into_text(),
         expected_pos,
         expected_graphemes,
@@ -426,6 +450,78 @@ pub fn correct_input_words(
         && !(replay.typed != expected_normalized && replay.typed.chars().all(char::is_whitespace));
 
     (replay.positions, replay.kinds, replay.typed, is_done)
+}
+
+/// The word-aligned counterpart of [`correct_input_naive`] for metrics and history: every
+/// typed grapheme's verdict when it was typed (deleted ones included), the letters a space
+/// skipped as missed, then the rest of the text as missed. Done once the last expected
+/// grapheme is reached; extra letters at the very end are left to the caller to judge.
+pub fn correct_input_words_log(
+    expected: &str,
+    inputs: &[Input],
+) -> (Vec<usize>, Vec<InputKind>, String, bool) {
+    let mut replay = replay_input_words(expected, inputs);
+    for p in replay.expected_pos..replay.expected_graphemes.len() {
+        replay.log_positions.push(p);
+        replay.log_kinds.push(InputKind::Missed);
+    }
+    let is_done = replay.expected_pos == replay.expected_graphemes.len();
+    (replay.log_positions, replay.log_kinds, replay.typed, is_done)
+}
+
+/// The text to show when typing word by word: each word as typed (right and wrong letters,
+/// then extra ones), the letters a space skipped in place as missed, and the rest of the text
+/// after the cursor.
+pub struct WordDisplay {
+    pub graphemes: Vec<(InputKind, String)>,
+    /// Index into `graphemes` where the next letter goes.
+    pub cursor: usize,
+    /// For each expected grapheme (and the end), its index in `graphemes`.
+    pub expected_index: Vec<usize>,
+}
+
+pub fn word_display(expected: &str, inputs: &[Input]) -> WordDisplay {
+    let replay = replay_input_words(expected, inputs);
+    let typed = graphemes(&replay.typed);
+    let mut shown = Vec::new();
+    let mut expected_index = vec![usize::MAX; replay.expected_graphemes.len() + 1];
+    let mut typed_iter = typed.iter();
+    for (&position, &kind) in replay.positions.iter().zip(&replay.kinds) {
+        if kind != InputKind::Additional {
+            if let Some(slot) = expected_index.get_mut(position) {
+                if *slot == usize::MAX {
+                    *slot = shown.len();
+                }
+            }
+        }
+        let grapheme = match kind {
+            InputKind::Missed => replay.expected_graphemes[position].clone(),
+            _ => typed_iter.next().map(|g| g.to_string()).unwrap_or_default(),
+        };
+        shown.push((kind, grapheme));
+    }
+    let cursor = shown.len();
+    for (slot, grapheme) in expected_index
+        .iter_mut()
+        .zip(&replay.expected_graphemes)
+        .skip(replay.expected_pos)
+    {
+        *slot = shown.len();
+        shown.push((InputKind::Missed, grapheme.clone()));
+    }
+    let end = replay.expected_graphemes.len();
+    expected_index[end] = shown.len();
+    // Positions only an extra letter sat on map to the next shown one.
+    for i in (0..end).rev() {
+        if expected_index[i] == usize::MAX {
+            expected_index[i] = expected_index[i + 1];
+        }
+    }
+    WordDisplay {
+        graphemes: shown,
+        cursor,
+        expected_index,
+    }
 }
 
 pub fn output_text<'a>(
@@ -703,6 +799,66 @@ mod tests {
             let (pos, kinds, typed, _) = correct_input_naive("é", &inputs!["é"]);
             let out = output_text(&pos, &kinds, &typed);
             assert_eq!(out, vec![(InputKind::Correct, "é")]);
+        }
+    }
+
+    mod word_mode {
+        use super::*;
+        use crate::correction::{correct_input_words_log, word_display};
+
+        fn shown(expected: &str, inputs: &[Input]) -> (String, String, usize) {
+            let display = word_display(expected, inputs);
+            let text: String = display.graphemes.iter().map(|(_, g)| g.as_str()).collect();
+            let marks: String = display
+                .graphemes
+                .iter()
+                .map(|(kind, _)| match kind {
+                    InputKind::Correct => '.',
+                    InputKind::Incorrect => 'x',
+                    InputKind::Additional => '+',
+                    InputKind::Missed => '-',
+                })
+                .collect();
+            (text, marks, display.cursor)
+        }
+
+        #[test]
+        fn extra_letter_stays_in_its_word() {
+            let (_, kinds, typed, done) = correct_input_words("ab cd", &inputs!["abx cd"]);
+            assert_eq!(kinds, kinds![a b + _ c d]);
+            assert_eq!(typed, "abx cd");
+            assert!(!done);
+            assert_eq!(shown("ab cd", &inputs!["abx cd"]), ("abx cd".into(), "..+...".into(), 6));
+        }
+
+        #[test]
+        fn space_skips_the_rest_of_a_short_word() {
+            // "a" for "ab": b is missed, the next word still lines up.
+            assert_eq!(shown("ab cd", &inputs!["a c"]), ("ab cd".into(), ".-..-".into(), 4));
+        }
+
+        #[test]
+        fn wrong_letters_stay_wrong_and_the_rest_waits() {
+            assert_eq!(shown("ab cd", &inputs!["xb"]), ("xb cd".into(), "x.---".into(), 2));
+        }
+
+        #[test]
+        fn expected_index_maps_text_positions_to_shown_ones() {
+            let display = word_display("ab cd", &inputs!["abxx c"]);
+            // a b + + _ c d: the space (expected 2) is shown at 4, c at 5, the end at 7.
+            assert_eq!(display.expected_index, vec![0, 1, 4, 5, 6, 7]);
+        }
+
+        #[test]
+        fn log_keeps_deleted_mistakes_like_letter_mode() {
+            let (positions, kinds, typed, done) =
+                correct_input_words_log("ab cd", &inputs!["x", delete_letter, "a c"]);
+            // x (wrong, deleted), a, b skipped by the space, the space, c, then d still to type.
+            assert_eq!(kinds, kinds![& a - _ c -]);
+            assert_eq!(positions, vec![0, 0, 1, 2, 3, 4]);
+            assert_eq!(typed, "a c");
+            assert!(!done);
+            assert!(correct_input_words_log("ab cd", &inputs!["a cd"]).3);
         }
     }
 

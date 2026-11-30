@@ -19,6 +19,11 @@ You can set minimum wpm (speed), accuracy or consistency. For example
 head -n 50 english-200.txt | typetest --min-wpm 40 --min-accuracy 100 random 20
 ```
 
+By default typed text lines up with the test letter for letter, so a missed or extra letter
+shifts everything after it. With `--correction word` (or `correction = "word"` under `[input]`
+in `config.toml`), space ends the word you are typing and moves on to the next one: skipped
+letters count as missed, extra ones as extra, and the rest of the text still lines up.
+
 > (!) Note: The program has a bug on windows.
 
 ## Download

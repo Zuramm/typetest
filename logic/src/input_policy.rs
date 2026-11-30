@@ -11,6 +11,29 @@ pub struct InputRules {
     pub delete_word_on_backspace: bool,
     pub delete_word: DeleteWord,
     pub stop_on_error: StopOnError,
+    pub correction: CorrectionMode,
+}
+
+/// How typed text is lined up with the test text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CorrectionMode {
+    /// Letter for letter: a missing or extra letter shifts everything after it.
+    #[default]
+    Letter,
+    /// Word for word: whitespace ends the word and moves to the next one, so a mistake stays
+    /// in its word (skipped letters are missed, extra ones are extra).
+    Word,
+}
+
+impl CorrectionMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "letter" => Some(Self::Letter),
+            "word" => Some(Self::Word),
+            _ => None,
+        }
+    }
 }
 
 /// Monkeytype's "stop on error": what a mistake keeps you from doing until it is fixed.
@@ -89,7 +112,12 @@ pub fn map_key(rules: &InputRules, state: &TypingState, c: char) -> KeyAction {
         match rules.stop_on_error {
             StopOnError::Word if word_has_errors => return KeyAction::Ignore,
             // Whitespace where a letter is expected is a wrong letter too.
-            StopOnError::Letter if letter_is_wrong(state.expected, state.inputs, c) => {
+            StopOnError::Letter
+                if match rules.correction {
+                    CorrectionMode::Letter => letter_is_wrong(state.expected, state.inputs, c),
+                    CorrectionMode::Word => keystroke_is_mistake(state.expected, state.inputs, c),
+                } =>
+            {
                 return KeyAction::Reject
             }
             _ => {}
@@ -102,7 +130,11 @@ pub fn map_key(rules: &InputRules, state: &TypingState, c: char) -> KeyAction {
         if rules.difficulty == Difficulty::Master && is_mistake {
             return KeyAction::FailTest;
         }
-        if rules.stop_on_error == StopOnError::Letter && letter_is_wrong(state.expected, state.inputs, c) {
+        let wrong = match rules.correction {
+            CorrectionMode::Letter => letter_is_wrong(state.expected, state.inputs, c),
+            CorrectionMode::Word => is_mistake,
+        };
+        if rules.stop_on_error == StopOnError::Letter && wrong {
             return KeyAction::Reject;
         }
     }

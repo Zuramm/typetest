@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use logic::{
-    DeleteWordMode, Difficulty, HeaderMode, HitReference, StopOnError, Input, InputKind, InputRules, TestMetrics, TestOutcome,
+    CorrectionMode, DeleteWordMode, Difficulty, HeaderMode, HitReference, StopOnError, Input, InputKind, InputRules, TestMetrics, TestOutcome,
     TestRequirements, TestRunner,
 };
 use rusqlite::{params, Connection, Transaction};
@@ -113,7 +113,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -379,6 +379,12 @@ fn migrate_add_stop_on_error(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE sessions ADD COLUMN stop_on_error TEXT;")
 }
 
+/// Version 11: adds how input was lined up with the text (`correction`: letter / word). NULL
+/// for pre-v11 sessions, which were all letter by letter.
+fn migrate_add_correction(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE sessions ADD COLUMN correction TEXT;")
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -404,6 +410,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             7 => migrate_add_hit_error_bar(&tx),
             8 => migrate_add_profile(&tx),
             9 => migrate_add_stop_on_error(&tx),
+            10 => migrate_add_correction(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -509,10 +516,10 @@ impl HistoryStore {
                 delete_word_on_mistake, delete_word_on_backspace,
                 delete_word_mode, delete_word_stop_at_punctuation,
                 standardize_typography, header_mode, random_words, title, pace_wpm,
-                hit_error_bar, profile, stop_on_error
+                hit_error_bar, profile, stop_on_error, correction
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31
             )",
             params![
                 data.started_at_ms as i64,
@@ -545,6 +552,7 @@ impl HistoryStore {
                 data.options.hit_reference.map(hit_reference_str),
                 data.profile,
                 stop_on_error_str(data.options.rules.stop_on_error),
+                correction_str(data.options.rules.correction),
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -570,7 +578,13 @@ fn insert_keystrokes(
     let first_timestamp = data.timestamps.first().copied();
     let expected_text = logic::normalize(data.expected);
     let expected = logic::graphemes(&expected_text);
-    let mut corrections = data.positions.iter().zip(data.kinds.iter());
+    // One verdict per typed character, in typing order. Letters a space skipped (word by word)
+    // are missed without a keystroke of their own, so they don't take one.
+    let mut corrections = data
+        .positions
+        .iter()
+        .zip(data.kinds.iter())
+        .filter(|(_, kind)| **kind != InputKind::Missed);
     let mut typed_positions = data.typed_positions.iter().copied();
 
     for (input, &at) in data.inputs.iter().zip(data.timestamps.iter()) {
@@ -671,6 +685,13 @@ fn header_mode_str(mode: HeaderMode) -> &'static str {
         HeaderMode::Never => "never",
         HeaderMode::Auto => "auto",
         HeaderMode::Always => "always",
+    }
+}
+
+fn correction_str(correction: CorrectionMode) -> &'static str {
+    match correction {
+        CorrectionMode::Letter => "letter",
+        CorrectionMode::Word => "word",
     }
 }
 
@@ -1043,6 +1064,41 @@ mod tests {
     }
 
     #[test]
+    fn word_by_word_keystrokes_get_their_own_verdicts() {
+        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let mut runner = TestRunner::with_correction("ab cd", CorrectionMode::Word);
+        for c in "a cx".chars() {
+            runner.character(c);
+        }
+        let context = SessionContext {
+            client: "tui",
+            profile: None,
+            title: None,
+            language: None,
+            source: None,
+            options: SessionOptions::default(),
+            started_at_ms: 0,
+        };
+        let _ = store
+            .record_test(&context, &runner, TestOutcome::Canceled, None, &sample_requirements(), false)
+            .unwrap();
+        let verdicts: Vec<(String, Option<String>, Option<String>)> = store
+            .conn
+            .prepare("SELECT character, correction, expected FROM keystrokes ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let row = |c: &str, kind: &str, expected: &str| (c.to_owned(), Some(kind.to_owned()), Some(expected.to_owned()));
+        // The skipped "b" takes no keystroke, so the space and "cx" line up with " cd".
+        assert_eq!(
+            verdicts,
+            vec![row("a", "correct", "a"), row(" ", "correct", " "), row("c", "correct", "c"), row("x", "incorrect", "d")]
+        );
+    }
+
+    #[test]
     fn records_session_options() {
         let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
         let metrics = sample_metrics();
@@ -1058,6 +1114,7 @@ mod tests {
                     stop_at_punctuation: true,
                 },
                 stop_on_error: StopOnError::Word,
+                correction: CorrectionMode::Word,
             },
             standardize_typography: true,
             header: HeaderMode::Never,
@@ -1080,6 +1137,11 @@ mod tests {
             .query_row("SELECT stop_on_error FROM sessions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(stop.as_deref(), Some("word"));
+        let correction: Option<String> = store
+            .conn
+            .query_row("SELECT correction FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(correction.as_deref(), Some("word"));
 
         assert_eq!(
             session_options(&store),

@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
-    default_config_path, generator, StopOnError, output_text, DeleteWordMode, Difficulty, HeaderError,
+    build_display, default_config_path, generator, CorrectionMode, StopOnError, DeleteWordMode, Difficulty, HeaderError,
     InputCliOverrides, InputKind, Keystroke, RequirementCliOverrides, RequirementError, SettingsError,
     SettingsLookup, SettingsToml, HeaderMode, Step, TestMetadata, TestOutcome, TestRequirements,
     TypingSession, WordListError,
@@ -33,6 +33,7 @@ fn read_pipe() -> String {
 
 const SAVE_CURSOR: &str = "\x1b7";
 const RESTORE_CURSOR: &str = "\x1b8";
+const CLEAR_TO_END: &str = "\x1b[J";
 
 #[derive(Debug, Error)]
 enum CliError {
@@ -107,19 +108,12 @@ impl CliError {
 }
 
 fn run_test(session: &mut TypingSession, title: Option<&str>) -> Result<TestOutcome, CliError> {
-    let test = session.runner().expected().to_owned();
-    let test_style = Style::new().magenta();
-    let correct_style = Style::new();
-    let incorrect_style = Style::new().red().underlined();
-
     let mut term = Term::stdout();
     if let Some(title) = title {
         write!(term, "{}\n\n", Style::new().bold().apply_to(title))?;
     }
     write!(term, "{SAVE_CURSOR}")?;
-    write!(term, "{}", test_style.apply_to(&test))?;
-    write!(term, "{RESTORE_CURSOR}")?;
-    write!(term, "{SAVE_CURSOR}")?;
+    draw(&mut term, session)?;
 
     let outcome = loop {
         let keystroke = match term.read_key()? {
@@ -134,42 +128,61 @@ fn run_test(session: &mut TypingSession, title: Option<&str>) -> Result<TestOutc
             break TestOutcome::Failed;
         }
         if step != Step::Unchanged {
-            let (positions, corrections, typed, _) = session.runner().correction();
-            write!(term, "{RESTORE_CURSOR}")?;
-            write!(term, "{SAVE_CURSOR}")?;
-            write!(term, "{}", test_style.apply_to(&test))?;
-            write!(term, "{RESTORE_CURSOR}")?;
-            write!(term, "{SAVE_CURSOR}")?;
-            for (kind, text) in output_text(&positions, &corrections, &typed) {
-                let style = match kind {
-                    InputKind::Correct => &correct_style,
-                    InputKind::Incorrect => &incorrect_style,
-                    InputKind::Additional => &incorrect_style,
-                    InputKind::Missed => &test_style,
-                };
-                write!(term, "{}", style.apply_to(text))?;
-            }
+            draw(&mut term, session)?;
             if step == Step::Done {
                 break TestOutcome::Done;
             }
         }
     };
 
+    // The whole text once more, leaving the cursor after it for the results.
     write!(term, "{RESTORE_CURSOR}")?;
-    let (positions, corrections, typed, _) = session.runner().correction();
-    for (kind, text) in output_text(&positions, &corrections, &typed) {
-        let style = match kind {
-            InputKind::Correct => &correct_style,
-            InputKind::Incorrect => &incorrect_style,
-            InputKind::Additional => &incorrect_style,
-            InputKind::Missed => &test_style,
-        };
-        write!(term, "{}", style.apply_to(text))?;
-    }
-
+    let parts = display(session);
+    write_runs(&mut term, &parts, parts.text.len())?;
     write!(term, "\n\n")?;
 
     Ok(outcome)
+}
+
+fn display(session: &TypingSession) -> logic::DisplayParts {
+    let runner = session.runner();
+    build_display(runner.expected(), runner.inputs(), runner.correction_mode())
+}
+
+/// Redraws the test at the saved cursor position: the whole text (typed part over the rest,
+/// as the display lines them up), then the typed part again so the cursor ends where the
+/// next letter goes. Word by word the text can grow (extra letters) or shrink, so whatever is
+/// left of a longer previous draw is cleared.
+fn draw(term: &mut Term, session: &TypingSession) -> io::Result<()> {
+    let parts = display(session);
+    let cursor_byte: usize = logic::graphemes(&parts.text)
+        .iter()
+        .take(parts.cursor_grapheme)
+        .map(|g| g.len())
+        .sum();
+    write!(term, "{RESTORE_CURSOR}{SAVE_CURSOR}")?;
+    write_runs(term, &parts, parts.text.len())?;
+    write!(term, "{CLEAR_TO_END}{RESTORE_CURSOR}{SAVE_CURSOR}")?;
+    write_runs(term, &parts, cursor_byte)
+}
+
+/// The display's runs up to byte `end` of its text, styled by kind.
+fn write_runs(term: &mut Term, parts: &logic::DisplayParts, end: usize) -> io::Result<()> {
+    let untyped = Style::new().magenta();
+    let correct = Style::new();
+    let wrong = Style::new().red().underlined();
+    for (kind, range) in &parts.segments {
+        if range.start >= end {
+            break;
+        }
+        let style = match kind {
+            InputKind::Correct => &correct,
+            InputKind::Incorrect | InputKind::Additional => &wrong,
+            InputKind::Missed => &untyped,
+        };
+        write!(term, "{}", style.apply_to(&parts.text[range.start..range.end.min(end)]))?;
+    }
+    Ok(())
 }
 
 fn config_long_help() -> &'static str {
@@ -259,6 +272,10 @@ struct Args {
     #[arg(long, value_name = "MODE", value_parser = parse_stop_on_error)]
     stop_on_error: Option<StopOnError>,
 
+    /// How typed text lines up with the test: letter (letter for letter, today's default) or word (space moves to the next word, so a mistake stays in its word).
+    #[arg(long, value_name = "MODE", value_parser = parse_correction)]
+    correction: Option<CorrectionMode>,
+
     /// Replace typographic symbols with plain ones (e.g. “ and ” become ", — becomes -).
     #[arg(long)]
     standardize_typography: bool,
@@ -287,6 +304,10 @@ struct Args {
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
     Difficulty::parse(s)
         .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+}
+
+fn parse_correction(s: &str) -> Result<CorrectionMode, String> {
+    CorrectionMode::parse(s).ok_or_else(|| format!("unknown correction mode {s:?} (use letter or word)"))
 }
 
 fn parse_stop_on_error(s: &str) -> Result<StopOnError, String> {
@@ -336,6 +357,7 @@ fn run() -> Result<(), CliError> {
         delete_word_mode: cli.delete_word_mode,
         delete_word_stop_at_punctuation: cli.delete_word_stop_at_punctuation,
         stop_on_error: cli.stop_on_error,
+        correction: cli.correction,
     });
     settings.merge_text(cli.standardize_typography);
     let requirements = settings.requirements();

@@ -86,7 +86,7 @@ mod tests {
     use logic::build_display;
 
     fn line_texts(test: &str, width: u16) -> Vec<String> {
-        let parts = build_display(test, &[]);
+        let parts = build_display(test, &[], logic::CorrectionMode::Letter);
         lines_for_wrap(&parts, width, style_for_kind)
             .iter()
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())

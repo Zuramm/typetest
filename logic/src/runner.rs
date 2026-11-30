@@ -1,6 +1,7 @@
 use std::time::Instant;
 
-use crate::correction::{correct_input_naive, typed_positions};
+use crate::correction::{correct_input_naive, correct_input_words_log, typed_positions};
+use crate::input_policy::CorrectionMode;
 use crate::input::{DeleteWord, Input};
 use crate::metrics::{
     consistency_by_second, consistency_score, wpm_from_timestamps, InputErrorCounts,
@@ -9,14 +10,21 @@ use crate::text::normalize;
 
 pub struct TestRunner {
     expected: String,
+    /// How the input is lined up with the text, for every verdict the runner gives.
+    correction: CorrectionMode,
     timestamps: Vec<Instant>,
     inputs: Vec<Input>,
 }
 
 impl TestRunner {
     pub fn new(expected: impl Into<String>) -> Self {
+        Self::with_correction(expected, CorrectionMode::Letter)
+    }
+
+    pub fn with_correction(expected: impl Into<String>, correction: CorrectionMode) -> Self {
         Self {
             expected: normalize(&expected.into()),
+            correction,
             timestamps: Vec::new(),
             inputs: Vec::new(),
         }
@@ -55,8 +63,18 @@ impl TestRunner {
         self.correction().3
     }
 
+    pub fn correction_mode(&self) -> CorrectionMode {
+        self.correction
+    }
+
+    /// Every typed grapheme's verdict when it was typed (deleted ones too), then what is still
+    /// missing; plus the typed text and whether the end is reached. See
+    /// [`correct_input_naive`] and [`correct_input_words_log`].
     pub fn correction(&self) -> (Vec<usize>, Vec<crate::input::InputKind>, String, bool) {
-        correct_input_naive(&self.expected, &self.inputs)
+        match self.correction {
+            CorrectionMode::Letter => correct_input_naive(&self.expected, &self.inputs),
+            CorrectionMode::Word => correct_input_words_log(&self.expected, &self.inputs),
+        }
     }
 
     /// Typed grapheme index of each input, see [`typed_positions`].

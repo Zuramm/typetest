@@ -1,5 +1,7 @@
-use crate::correction::current_word_has_errors;
-use crate::input_policy::{map_backspace, map_delete_word, map_key, InputRules, KeyAction, TypingState};
+use crate::correction::{current_word_has_errors, current_word_is_empty, word_display};
+use crate::input_policy::{
+    map_backspace, map_delete_word, map_key, CorrectionMode, InputRules, KeyAction, TypingState,
+};
 use crate::runner::TestRunner;
 use crate::text::{grapheme_count, is_whitespace_char};
 
@@ -35,7 +37,7 @@ pub struct TypingSession {
 impl TypingSession {
     pub fn new(expected: impl Into<String>, rules: InputRules) -> Self {
         Self {
-            runner: TestRunner::new(expected),
+            runner: TestRunner::with_correction(expected, rules.correction),
             rules,
         }
     }
@@ -99,10 +101,25 @@ impl TypingSession {
         }
     }
 
-    /// Whether as many graphemes are typed as the text has, or more (extra letters at the end).
+    /// Whether whitespace now commits the last word. Letter by letter: once as many graphemes
+    /// are typed as the text has, or more (extra letters at the end). Word by word: as soon as
+    /// the last word is started, since whitespace always ends the word being typed.
     fn typed_to_end(&self) -> bool {
-        let (_, _, typed, _) = self.runner.correction();
-        grapheme_count(&typed) >= grapheme_count(self.runner.expected())
+        match self.runner.correction_mode() {
+            CorrectionMode::Letter => {
+                let (_, _, typed, _) = self.runner.correction();
+                grapheme_count(&typed) >= grapheme_count(self.runner.expected())
+            }
+            CorrectionMode::Word => {
+                let expected = self.runner.expected();
+                let display = word_display(expected, self.runner.inputs());
+                let at_last_word = !display.graphemes[display.cursor..]
+                    .iter()
+                    .any(|(_, g)| crate::text::is_whitespace_grapheme(g));
+                let started = !current_word_is_empty(expected, self.runner.inputs());
+                at_last_word && started
+            }
+        }
     }
 
     fn last_word_has_errors(&self) -> bool {
@@ -255,6 +272,55 @@ mod tests {
         };
         let mut s = session("ab", rules);
         assert_eq!(s.key(Keystroke::Char('x')), Step::Failed);
+    }
+
+    fn by_word() -> InputRules {
+        InputRules {
+            correction: CorrectionMode::Word,
+            ..InputRules::default()
+        }
+    }
+
+    #[test]
+    fn word_by_word_a_missed_letter_doesnt_shift_the_rest() {
+        let mut s = session("ab cd ef", by_word());
+        // "a" for "ab": the space moves on to "cd", which then lines up and is right.
+        assert_eq!(type_str(&mut s, "a cd ef"), Step::Done);
+        let metrics = s.runner().metrics();
+        // One missed letter out of eight graphemes.
+        assert!((metrics.accuracy - 7.0 / 8.0).abs() < 1e-9, "{}", metrics.accuracy);
+    }
+
+    #[test]
+    fn letter_by_letter_the_same_mistake_shifts_everything() {
+        let mut s = session("ab cd ef", InputRules::default());
+        type_str(&mut s, "a cd ef");
+        assert!(s.runner().metrics().accuracy < 0.5);
+    }
+
+    #[test]
+    fn word_by_word_an_extra_letter_stays_in_its_word() {
+        let mut s = session("ab cd", by_word());
+        assert_eq!(type_str(&mut s, "abx cd"), Step::Done);
+    }
+
+    #[test]
+    fn word_by_word_space_on_the_last_word_ends_the_test() {
+        let mut s = session("ab cd", by_word());
+        type_str(&mut s, "ab c");
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Done);
+        // But not before the last word is started.
+        let mut s = session("ab cd", by_word());
+        type_str(&mut s, "ab");
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Changed);
+    }
+
+    #[test]
+    fn word_by_word_a_wrong_last_word_waits_like_letter_by_letter() {
+        let mut s = session("ab cd", by_word());
+        assert_eq!(type_str(&mut s, "ab cx"), Step::Changed);
+        s.key(Keystroke::Backspace);
+        assert_eq!(s.key(Keystroke::Char('d')), Step::Done);
     }
 
     #[test]

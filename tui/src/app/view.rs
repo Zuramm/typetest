@@ -40,7 +40,7 @@ pub fn view(frame: &mut Frame, model: &Model, now: Instant) {
 
     let test = model.runner().expected();
     let inputs = model.runner().inputs();
-    let parts = build_display(test, inputs);
+    let parts = build_display(test, inputs, model.runner().correction_mode());
     let lines = lines_for_wrap(&parts, width, super::display::style_for_kind);
 
     let height = (lines.len() as u16).min(h_area.height).max(1);
@@ -57,7 +57,7 @@ pub fn view(frame: &mut Frame, model: &Model, now: Instant) {
     let pace = model
         .pace_wpm()
         .and_then(|wpm| pace_grapheme(model.runner(), wpm, now))
-        .and_then(|position| grapheme_cell(&parts, width, position as usize));
+        .and_then(|position| grapheme_cell(&parts, width, parts.shown_index(position as usize)));
     if let Some((col, row)) = pace {
         if row < text_area.height {
             let position = Position::new(text_area.x + col, text_area.y + row);

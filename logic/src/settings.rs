@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::input::{DeleteWord, DeleteWordMode};
-use crate::input_policy::{Difficulty, InputRules, StopOnError};
+use crate::input_policy::{CorrectionMode, Difficulty, InputRules, StopOnError};
 use crate::pace::PaceCaret;
 use crate::timing::{HitErrorBar, HitReference};
 use crate::runner::TestRequirements;
@@ -25,6 +25,10 @@ pub struct InputSection {
     /// `"letter"`: a wrong letter isn't entered; `"word"`: the next word waits for a right one.
     #[serde(default)]
     pub stop_on_error: StopOnError,
+    /// `"letter"`: typed text lines up letter for letter; `"word"`: whitespace moves to the
+    /// next word, so a mistake stays in its word.
+    #[serde(default)]
+    pub correction: CorrectionMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -147,6 +151,7 @@ pub struct InputCliOverrides {
     pub delete_word_mode: Option<DeleteWordMode>,
     pub delete_word_stop_at_punctuation: bool,
     pub stop_on_error: Option<StopOnError>,
+    pub correction: Option<CorrectionMode>,
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -263,6 +268,9 @@ impl SettingsToml {
         if let Some(stop_on_error) = cli.stop_on_error {
             self.input.stop_on_error = stop_on_error;
         }
+        if let Some(correction) = cli.correction {
+            self.input.correction = correction;
+        }
     }
 
     pub fn merge_text(&mut self, standardize_typography: bool) {
@@ -300,6 +308,7 @@ impl SettingsToml {
                 stop_at_punctuation: self.input.delete_word_stop_at_punctuation,
             },
             stop_on_error: self.input.stop_on_error,
+            correction: self.input.correction,
         }
     }
 
@@ -419,6 +428,18 @@ cwd = "~/typing"
         assert_eq!(settings.profiles[0].script.as_deref(), Some(Path::new("~/typing/thirty.lua")));
         assert_eq!(settings.profiles[1].command.as_deref(), Some("./gen.sh de 40"));
         assert!(toml::from_str::<SettingsToml>("[[profiles]]\nname = \"x\"\nscirpt = \"a\"").is_err());
+    }
+
+    #[test]
+    fn correction_mode_from_file_and_flag() {
+        let mut settings: SettingsToml = toml::from_str("[input]\ncorrection = \"word\"").unwrap();
+        assert_eq!(settings.input_rules().correction, CorrectionMode::Word);
+        settings.merge_input(&InputCliOverrides {
+            correction: Some(CorrectionMode::Letter),
+            ..Default::default()
+        });
+        assert_eq!(settings.input_rules().correction, CorrectionMode::Letter);
+        assert_eq!(SettingsToml::default().input_rules().correction, CorrectionMode::Letter);
     }
 
     #[test]
