@@ -439,23 +439,32 @@ extension ProfileEntry {
 }
 
 /// One option of a profile: ticked, the profile saves it; unticked, the global setting
-/// applies and the control shows it greyed. Changing the control ticks it.
+/// applies and the control shows it greyed. Changing the control ticks it. The title labels
+/// the control, so clicking it works the control (`labelAction`, e.g. flipping a toggle), not
+/// the checkbox.
 struct OverrideRow<Control: View>: View {
     let title: String
     @Binding var isSet: Bool
     let global: String
+    var labelAction: (() -> Void)?
     @ViewBuilder var control: () -> Control
 
     var body: some View {
         HStack {
-            Toggle(title, isOn: $isSet)
+            Toggle("Save in this profile", isOn: $isSet)
                 .toggleStyle(.checkbox)
-            Spacer()
-            control()
                 .labelsHidden()
-                .opacity(isSet ? 1 : 0.45)
+                .help(isSet ? "Saved in this profile" : "Not saved: the test setting applies (\(global))")
+            LabeledContent {
+                control()
+                    .labelsHidden()
+                    .opacity(isSet ? 1 : 0.45)
+            } label: {
+                Text(title)
+                    .contentShape(Rectangle())
+                    .onTapGesture { labelAction?() }
+            }
         }
-        .help(isSet ? "Saved in this profile" : "From the test settings: \(global)")
     }
 }
 
@@ -556,7 +565,8 @@ struct ProfileEditor: View {
             }
             OverrideRow(title: "Standardize typography",
                         isSet: isSet(\.standardizeTypography, global: general.text.standardizeTypography),
-                        global: general.text.standardizeTypography ? "on" : "off") {
+                        global: general.text.standardizeTypography ? "on" : "off",
+                        labelAction: { flip(value(\.standardizeTypography, global: general.text.standardizeTypography)) }) {
                 Toggle("Standardize typography", isOn: value(\.standardizeTypography, global: general.text.standardizeTypography))
             }
         }
@@ -598,10 +608,21 @@ struct ProfileEditor: View {
             get: { draft[keyPath: key][param.name]?.paramValue },
             set: { draft[keyPath: key][param.name] = $0.map(ConfigValue.init) }
         )
+        var flipValue: (() -> Void)?
+        if case .boolean = param.kind {
+            flipValue = {
+                let current = value.wrappedValue ?? param.defaultValue
+                if case .boolean(let on) = current { value.wrappedValue = .boolean(value: !on) }
+            }
+        }
         return OverrideRow(title: param.name.replacingOccurrences(of: "_", with: " "), isSet: set,
-                           global: ConfigValue(param.defaultValue).display) {
+                           global: ConfigValue(param.defaultValue).display, labelAction: flipValue) {
             ParamControl(param: param, value: value)
         }
+    }
+
+    private func flip(_ binding: Binding<Bool>) {
+        binding.wrappedValue.toggle()
     }
 
     private func value<T>(_ key: WritableKeyPath<ProfileEntry, T?>, global: T) -> Binding<T> {
@@ -623,8 +644,10 @@ struct ProfileEditor: View {
 
     private func ruleToggle(_ title: String, _ key: WritableKeyPath<RulesOverride, Bool?>, global: Bool) -> some View {
         let path = \ProfileEntry.[ruleFlag: key]
-        return OverrideRow(title: title, isSet: isSet(path, global: global), global: global ? "on" : "off") {
-            Toggle(title, isOn: value(path, global: global))
+        let on = value(path, global: global)
+        return OverrideRow(title: title, isSet: isSet(path, global: global), global: global ? "on" : "off",
+                           labelAction: { flip(on) }) {
+            Toggle(title, isOn: on)
         }
     }
 
