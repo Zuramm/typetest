@@ -116,8 +116,8 @@ struct Args {
     /// Word list (one per line) or verbatim test text. Reads from stdin if omitted.
     file: Option<PathBuf>,
 
-    /// Run a `[[profiles]]` entry from the config instead of a single test.
-    #[arg(long, value_name = "NAME", conflicts_with = "file")]
+    /// Run a `[[profiles]]` entry from the config instead of a single test, by its id (or full name).
+    #[arg(long, value_name = "ID", conflicts_with = "file")]
     profile: Option<String>,
 
     /// Load settings from this TOML file.
@@ -383,7 +383,7 @@ fn run_profile(
             &requirements,
             options,
             history.as_deref_mut(),
-            Some(profile.name()),
+            Some(profile.id()),
         )?;
         let outcome = match ran.outcome {
             TestOutcome::Done => profiles::Outcome::Done,

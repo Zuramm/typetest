@@ -44,8 +44,8 @@ mod history;
 
 #[derive(Debug, Error)]
 pub enum ProfileError {
-    #[error("no profile named {0:?} in the config")]
-    NotFound(String),
+    #[error("no profile {key:?} in the config{}", available_list(available))]
+    NotFound { key: String, available: Vec<String> },
 
     #[error("profile {name:?} needs either `script` or `command`, not {what}")]
     InvalidEntry { name: String, what: &'static str },
@@ -61,6 +61,14 @@ pub enum ProfileError {
 
     #[error("failed to save the state of profile {name:?} to {}", path.display())]
     SaveState { name: String, path: PathBuf, source: io::Error },
+}
+
+fn available_list(ids: &[String]) -> String {
+    if ids.is_empty() {
+        String::new()
+    } else {
+        format!(" (profiles: {})", ids.join(", "))
+    }
 }
 
 /// How a test ended, as reported back to the script. Canceled tests end the profile instead.
@@ -239,6 +247,7 @@ const STATE_KEY: &str = "typetest_state";
 
 pub struct Profile {
     name: String,
+    id: String,
     cwd: PathBuf,
     lua: Lua,
     thread: Thread,
@@ -246,19 +255,23 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Loads the `[[profiles]]` entry called `name`. Relative paths in it are relative to
-    /// `config_dir`, the directory of `config.toml`.
+    /// Loads the `[[profiles]]` entry with the id (or full name) `key`. Relative paths in it
+    /// are relative to `config_dir`, the directory of `config.toml`.
     pub fn load(
         settings: &SettingsToml,
-        name: &str,
+        key: &str,
         config_dir: &Path,
         history_path: &Path,
     ) -> Result<Self, ProfileError> {
         let entry = settings
             .profiles
             .iter()
-            .find(|entry| entry.name == name)
-            .ok_or_else(|| ProfileError::NotFound(name.to_owned()))?;
+            .find(|entry| entry.id() == key)
+            .or_else(|| settings.profiles.iter().find(|entry| entry.name == key))
+            .ok_or_else(|| ProfileError::NotFound {
+                key: key.to_owned(),
+                available: settings.profiles.iter().map(ProfileSection::id).collect(),
+            })?;
         Self::from_entry(entry, config_dir, history_path, &state_dir())
     }
 
@@ -301,8 +314,11 @@ impl Profile {
             .map_err(lua_error)?;
         lua.globals().set("typetest", typetest).map_err(lua_error)?;
 
-        let state_path = state_dir.join(format!("{}.json", file_name(&entry.name)));
+        let id = entry.id();
+        let state_path = state_dir.join(format!("{}.json", file_name(&id)));
+        // State saved before ids existed is under the name; it moves to the id on next save.
         let saved = fs::read_to_string(&state_path)
+            .or_else(|_| fs::read_to_string(state_dir.join(format!("{}.json", file_name(&entry.name)))))
             .ok()
             .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
         if let Some(saved) = saved {
@@ -318,6 +334,7 @@ impl Profile {
         let thread = lua.create_thread(function).map_err(lua_error)?;
         Ok(Self {
             name,
+            id,
             cwd,
             lua,
             thread,
@@ -327,6 +344,11 @@ impl Profile {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The short name, as recorded in history.
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// The directory commands and relative paths in the profile are relative to. Frontends
@@ -747,6 +769,30 @@ mod tests {
         let mut profile = load(&dir, &script_entry("p.lua"));
         // The session is in 2100, so it counts as today.
         assert_eq!(expect_test(profile.next(&SettingsToml::default(), None)).text, "1 2.0 61.0 p bbb");
+    }
+
+    #[test]
+    fn load_by_id_or_name_and_keep_old_state() {
+        let dir = Dir::new("ids");
+        dir.write("p.lua", "local s = typetest.state(); s.n = (s.n or 0) + 1; typetest.run{ text = 'n' .. s.n }");
+        let settings: SettingsToml = toml::from_str(&format!(
+            "[[profiles]]\nname = \"Bigram ladder\"\nid = \"bigrams\"\nscript = \"{}\"",
+            dir.0.join("p.lua").display()
+        ))
+        .unwrap();
+        let state = dir.0.join("state");
+        fs::create_dir_all(&state).unwrap();
+        // Saved under the name by an earlier version.
+        fs::write(state.join("Bigram_ladder.json"), r#"{"n": 4}"#).unwrap();
+
+        let entry = &settings.profiles[0];
+        let mut profile = Profile::from_entry(entry, &dir.0, &dir.0, &state).unwrap();
+        assert_eq!((profile.id(), profile.name()), ("bigrams", "Bigram ladder"));
+        assert_eq!(expect_test(profile.next(&settings, None)).text, "n5");
+        assert!(state.join("bigrams.json").exists());
+
+        let error = Profile::load(&settings, "nope", &dir.0, &dir.0).err().unwrap();
+        assert_eq!(error.to_string(), "no profile \"nope\" in the config (profiles: bigrams)");
     }
 
     #[test]

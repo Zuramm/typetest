@@ -69,7 +69,12 @@ pub struct DisplaySection {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileSection {
+    /// Shown in the app and in errors.
     pub name: String,
+    /// Short name for the command line (`--profile ID`), history and the saved state; derived
+    /// from `name` when left out, see [`ProfileSection::id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +82,30 @@ pub struct ProfileSection {
     /// Working directory for the profile; defaults to the script's directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+}
+
+impl ProfileSection {
+    /// The explicit `id`, or `name` lowercased with every run of other characters than letters
+    /// and digits turned into one `-`: "10k mixed 70/30" is `10k-mixed-70-30`.
+    pub fn id(&self) -> String {
+        if let Some(id) = &self.id {
+            return id.clone();
+        }
+        let mut id = String::new();
+        for c in self.name.chars().flat_map(char::to_lowercase) {
+            if c.is_alphanumeric() {
+                id.push(c);
+            } else if !id.is_empty() && !id.ends_with('-') {
+                id.push('-');
+            }
+        }
+        id.trim_end_matches('-').to_owned()
+    }
+
+    /// Whether `key` (from `--profile`) means this entry: its id, or its full name.
+    pub fn is(&self, key: &str) -> bool {
+        self.id() == key || self.name == key
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -377,9 +406,25 @@ cwd = "~/typing"
         )
         .unwrap();
         assert_eq!(settings.profiles.len(), 2);
+        assert_eq!(settings.profiles[0].id(), "30-minutes");
+        assert!(settings.profiles[1].is("German news") && settings.profiles[1].is("german-news"));
         assert_eq!(settings.profiles[0].script.as_deref(), Some(Path::new("~/typing/thirty.lua")));
         assert_eq!(settings.profiles[1].command.as_deref(), Some("./gen.sh de 40"));
         assert!(toml::from_str::<SettingsToml>("[[profiles]]\nname = \"x\"\nscirpt = \"a\"").is_err());
+    }
+
+    #[test]
+    fn profile_ids() {
+        let entry = |name: &str, id: Option<&str>| ProfileSection {
+            name: name.into(),
+            id: id.map(Into::into),
+            ..Default::default()
+        };
+        assert_eq!(entry("10k mixed 70/30", None).id(), "10k-mixed-70-30");
+        assert_eq!(entry("  Wikipedia DE!", None).id(), "wikipedia-de");
+        assert_eq!(entry("Übung", None).id(), "übung");
+        assert_eq!(entry("Wikipedia DE", Some("wiki-de")).id(), "wiki-de");
+        assert!(entry("Wikipedia DE", Some("wiki-de")).is("Wikipedia DE"));
     }
 
     #[test]
