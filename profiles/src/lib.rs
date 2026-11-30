@@ -487,6 +487,17 @@ impl Run {
         self.finished_message.as_deref()
     }
 
+    /// Typing time of the finished tests of this run, in seconds (first to last keystroke of
+    /// each), to show next to the timer.
+    pub fn typed_seconds(&self) -> f64 {
+        *self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The run's time limit in minutes, if it has one.
+    pub fn timer(&self) -> Option<f64> {
+        self.timer
+    }
+
     /// Whether the timer ended the run (so frontends can say why it stopped).
     pub fn timer_reached(&self) -> bool {
         let typed = *self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner());
@@ -1099,6 +1110,7 @@ script = "script.lua"
         run.set_timer(Some(2.0)).unwrap();
         assert_eq!(expect_test(run.next(&base, None)).text, "0.0 of 2.0");
         assert_eq!(expect_test(run.next(&base, Some(result(true, 90.0)))).text, "1.5 of 2.0");
+        assert_eq!((run.typed_seconds(), run.timer()), (90.0, Some(2.0)));
         assert!(!run.timer_reached());
         assert!(matches!(run.next(&base, Some(result(true, 40.0))), Ok(Step::Finished)));
         assert!(run.timer_reached());

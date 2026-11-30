@@ -5,6 +5,15 @@ pub struct Model {
     title: Option<String>,
     pace_wpm: Option<f64>,
     hit_reference: Option<HitReference>,
+    timer: Option<Timer>,
+}
+
+/// A run's time limit, shown next to the title.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timer {
+    /// Typing time of the run's earlier tests, in seconds.
+    pub typed_before: f64,
+    pub limit_minutes: f64,
 }
 
 impl Model {
@@ -20,7 +29,20 @@ impl Model {
             title,
             pace_wpm,
             hit_reference,
+            timer: None,
         }
+    }
+
+    pub fn with_timer(mut self, timer: Option<Timer>) -> Self {
+        self.timer = timer;
+        self
+    }
+
+    /// `typed / limit` as `m:ss / m:ss`, counting this test up to its last keystroke.
+    pub fn timer_text(&self) -> Option<String> {
+        let timer = self.timer?;
+        let typed = timer.typed_before + logic::test_duration(self.runner().timestamps()).as_secs_f64();
+        Some(format!("{} / {}", logic::clock(typed), logic::clock(timer.limit_minutes * 60.0)))
     }
 
     /// What the hit error bar measures against; `None` when it is off.
