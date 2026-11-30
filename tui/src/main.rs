@@ -10,7 +10,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
-    default_config_path, generator, StopOnError, DeleteWordMode, Difficulty, InputCliOverrides,
+    default_config_path, generator, CorrectionMode, StopOnError, DeleteWordMode, Difficulty, InputCliOverrides,
     RequirementCliOverrides,
     HitErrorBar, PaceCaret, RequirementError, SettingsLookup, SettingsToml, HeaderMode, TestMetadata,
     TestOutcome, TestRequirements,
@@ -184,6 +184,10 @@ struct Args {
     #[arg(long, value_name = "MODE", value_parser = parse_stop_on_error)]
     stop_on_error: Option<StopOnError>,
 
+    /// How typed text lines up with the test: letter (letter for letter, today's default) or word (space moves to the next word, so a mistake stays in its word).
+    #[arg(long, value_name = "MODE", value_parser = parse_correction)]
+    correction: Option<CorrectionMode>,
+
     /// Replace typographic symbols with plain ones (e.g. “ and ” become ", — becomes -).
     #[arg(long)]
     standardize_typography: bool,
@@ -220,6 +224,10 @@ struct Args {
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
     Difficulty::parse(s)
         .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+}
+
+fn parse_correction(s: &str) -> Result<CorrectionMode, String> {
+    CorrectionMode::parse(s).ok_or_else(|| format!("unknown correction mode {s:?} (use letter or word)"))
 }
 
 fn parse_stop_on_error(s: &str) -> Result<StopOnError, String> {
@@ -304,6 +312,7 @@ fn run() -> Result<(), TuiError> {
         delete_word_mode: cli.delete_word_mode,
         delete_word_stop_at_punctuation: cli.delete_word_stop_at_punctuation,
         stop_on_error: cli.stop_on_error,
+        correction: cli.correction,
     });
     settings.merge_text(cli.standardize_typography);
     settings.merge_display(cli.pace_caret, cli.hit_error_bar);

@@ -326,7 +326,7 @@ impl Session {
     pub fn display(&self) -> Display {
         let session = self.lock();
         let runner = session.runner();
-        let parts = logic::build_display(runner.expected(), runner.inputs());
+        let parts = logic::build_display(runner.expected(), runner.inputs(), runner.correction_mode());
         let cursor_utf16: usize = logic::graphemes(&parts.text)
             .iter()
             .take(parts.cursor_grapheme)
@@ -350,12 +350,13 @@ impl Session {
         let session = self.lock();
         let runner = session.runner();
         let position = logic::pace_grapheme(runner, wpm, std::time::Instant::now())?;
-        // Pace positions are expected-text graphemes; the display text has one per position.
-        let parts = logic::build_display(runner.expected(), runner.inputs());
+        let parts = logic::build_display(runner.expected(), runner.inputs(), runner.correction_mode());
         let index = position.floor();
+        // Word by word, extra letters push the rest along, so map test position to shown one.
+        let shown = parts.shown_index(index as usize);
         let cursor_utf16: usize = logic::graphemes(&parts.text)
             .iter()
-            .take(index as usize)
+            .take(shown)
             .map(|g| g.encode_utf16().count())
             .sum();
         Some(Pace {

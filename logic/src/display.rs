@@ -1,7 +1,8 @@
 use std::ops::Range;
 
-use crate::correction::{correct_input_naive, output_text};
+use crate::correction::{correct_input_naive, output_text, word_display};
 use crate::input::{Input, InputKind};
+use crate::input_policy::CorrectionMode;
 use crate::text::{grapheme_count, slice_from_grapheme};
 
 /// What a frontend draws: the typed text followed by the untyped rest of the test, split into
@@ -12,9 +13,51 @@ pub struct DisplayParts {
     pub cursor_grapheme: usize,
     /// Byte ranges into `text`, in order and covering it completely.
     pub segments: Vec<(InputKind, Range<usize>)>,
+    /// For each grapheme of the test (and its end), the index of the grapheme in `text` that
+    /// shows it, e.g. to put the pace caret there. The same index letter by letter; word by
+    /// word, extra letters push the rest along.
+    pub expected_index: Vec<usize>,
 }
 
-pub fn build_display(test: &str, inputs: &[Input]) -> DisplayParts {
+impl DisplayParts {
+    /// Where the test's grapheme `index` is shown in `text`.
+    pub fn shown_index(&self, index: usize) -> usize {
+        self.expected_index
+            .get(index)
+            .or(self.expected_index.last())
+            .copied()
+            .unwrap_or(index)
+    }
+}
+
+pub fn build_display(test: &str, inputs: &[Input], correction: CorrectionMode) -> DisplayParts {
+    match correction {
+        CorrectionMode::Letter => letter_display(test, inputs),
+        CorrectionMode::Word => word_by_word_display(test, inputs),
+    }
+}
+
+fn word_by_word_display(test: &str, inputs: &[Input]) -> DisplayParts {
+    let display = word_display(test, inputs);
+    let mut text = String::new();
+    let mut segments: Vec<(InputKind, Range<usize>)> = Vec::new();
+    for (kind, grapheme) in &display.graphemes {
+        let start = text.len();
+        text.push_str(grapheme);
+        match segments.last_mut() {
+            Some((last, range)) if last == kind => range.end = text.len(),
+            _ => segments.push((*kind, start..text.len())),
+        }
+    }
+    DisplayParts {
+        text,
+        cursor_grapheme: display.cursor,
+        segments,
+        expected_index: display.expected_index,
+    }
+}
+
+fn letter_display(test: &str, inputs: &[Input]) -> DisplayParts {
     let (positions, corrections, typed, _) = correct_input_naive(test, inputs);
     let cursor_grapheme = grapheme_count(&typed);
     let remainder = slice_from_grapheme(test, cursor_grapheme);
@@ -34,6 +77,7 @@ pub fn build_display(test: &str, inputs: &[Input]) -> DisplayParts {
     }
 
     DisplayParts {
+        expected_index: (0..=grapheme_count(&crate::text::normalize(test))).collect(),
         text,
         cursor_grapheme,
         segments,
@@ -55,7 +99,7 @@ mod tests {
 
     #[test]
     fn untouched_text_is_one_missed_run() {
-        let parts = build_display("abc", &[]);
+        let parts = build_display("abc", &[], CorrectionMode::Letter);
         assert_eq!(parts.text, "abc");
         assert_eq!(parts.cursor_grapheme, 0);
         assert_eq!(segment_texts(&parts), vec![(InputKind::Missed, "abc")]);
@@ -63,7 +107,7 @@ mod tests {
 
     #[test]
     fn typed_text_replaces_expected_up_to_cursor() {
-        let parts = build_display("abcd", &inputs!["ax"]);
+        let parts = build_display("abcd", &inputs!["ax"], CorrectionMode::Letter);
         assert_eq!(parts.text, "axcd");
         assert_eq!(parts.cursor_grapheme, 2);
         assert_eq!(
@@ -78,12 +122,40 @@ mod tests {
 
     #[test]
     fn cursor_moves_back_after_delete() {
-        let parts = build_display("äb", &inputs!["äb", delete_letter]);
+        let parts = build_display("äb", &inputs!["äb", delete_letter], CorrectionMode::Letter);
         assert_eq!(parts.text, "äb");
         assert_eq!(parts.cursor_grapheme, 1);
         assert_eq!(
             segment_texts(&parts),
             vec![(InputKind::Correct, "ä"), (InputKind::Missed, "b")]
         );
+    }
+
+    #[test]
+    fn word_by_word_keeps_mistakes_in_their_word() {
+        // "a" for "ab", then "cdx" for "cd": b shown as missed, x as extra, ef untouched.
+        let parts = build_display("ab cd ef", &inputs!["a cdx"], CorrectionMode::Word);
+        assert_eq!(parts.text, "ab cdx ef");
+        assert_eq!(
+            segment_texts(&parts),
+            vec![
+                (InputKind::Correct, "a"),
+                (InputKind::Missed, "b"),
+                (InputKind::Correct, " cd"),
+                (InputKind::Additional, "x"),
+                (InputKind::Missed, " ef"),
+            ]
+        );
+        assert_eq!(parts.cursor_grapheme, 6);
+        // The space after "cd" (test grapheme 5) is shown after the extra x.
+        assert_eq!(parts.shown_index(5), 6);
+        assert_eq!(parts.shown_index(8), 9);
+    }
+
+    #[test]
+    fn letter_by_letter_index_is_the_same() {
+        let parts = build_display("ab cd", &inputs!["ab"], CorrectionMode::Letter);
+        assert_eq!(parts.shown_index(3), 3);
+        assert_eq!(parts.shown_index(99), 5);
     }
 }
