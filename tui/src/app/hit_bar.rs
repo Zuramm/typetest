@@ -290,8 +290,8 @@ mod tests {
         let rows = rows(&[], None, Instant::now());
         assert_eq!(rows[0].trim(), "");
         assert_eq!(rows[1].trim(), "");
-        // Zone ends at ±10% (3 columns from the middle) and ±25% (8 columns).
-        assert_eq!(rows[2], "────────────┴────┴──┼──┴────┴────────────");
+        // Zone ends at ±12.5% (4 columns from the middle) and ±25% (8 columns).
+        assert_eq!(rows[2], "────────────┴───┴───┼───┴───┴────────────");
         assert_eq!(rows[3], "-120ms             0ms             +120ms");
     }
 
@@ -305,8 +305,8 @@ mod tests {
     #[test]
     fn zones_widen_from_center() {
         assert_eq!(zone_at(20), HitZone::Perfect);
-        assert_eq!(zone_at(23), HitZone::Perfect);
-        assert_eq!(zone_at(24), HitZone::Acceptable);
+        assert_eq!(zone_at(24), HitZone::Perfect);
+        assert_eq!(zone_at(25), HitZone::Acceptable);
         assert_eq!(zone_at(28), HitZone::Acceptable);
         assert_eq!(zone_at(29), HitZone::OffBeat);
         assert_eq!(zone_at(0), HitZone::OffBeat);
