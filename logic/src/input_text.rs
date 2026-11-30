@@ -1,4 +1,6 @@
-use crate::text::{grapheme_at, grapheme_byte_range, grapheme_count, normalize, remove_last_grapheme};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::text::{grapheme_byte_range, grapheme_count, normalize};
 
 pub enum GraphemeCommit {
     Added { index: usize, grapheme: String },
@@ -23,32 +25,40 @@ impl GraphemeCommit {
     }
 }
 
+/// Typed text, NFC-normalized and grapheme-aware. Appending only looks at the last grapheme,
+/// which is all a new character can change, and the grapheme count is kept, so replaying a
+/// test's inputs stays linear in its length.
 #[derive(Default)]
 pub struct InputText {
     text: String,
+    count: usize,
 }
 
 impl InputText {
     pub fn append(&mut self, c: char) -> GraphemeCommit {
-        let prev_count = grapheme_count(&self.text);
-        let prev_last = self.last_grapheme().map(str::to_string);
+        let prev_count = self.count;
+        let tail_start = self.last_grapheme_start();
+        let prev_last = &self.text[tail_start..];
+        let prev_last_owned = (!prev_last.is_empty()).then(|| prev_last.to_owned());
 
-        self.text.push(c);
-        self.text = normalize(&self.text);
+        let mut tail = prev_last.to_owned();
+        tail.push(c);
+        let tail = normalize(&tail);
+        self.text.truncate(tail_start);
+        self.text.push_str(&tail);
+        self.count = prev_count - usize::from(prev_last_owned.is_some()) + grapheme_count(&tail);
 
-        let new_count = grapheme_count(&self.text);
         let grapheme = self.last_grapheme().unwrap_or("").to_string();
-
-        if new_count > prev_count {
+        if self.count > prev_count {
             GraphemeCommit::Added {
-                index: new_count - 1,
+                index: self.count - 1,
                 grapheme,
             }
         } else {
             GraphemeCommit::Updated {
                 index: prev_count.saturating_sub(1),
                 grapheme: if grapheme.is_empty() {
-                    prev_last.unwrap_or_default()
+                    prev_last_owned.unwrap_or_default()
                 } else {
                     grapheme
                 },
@@ -57,20 +67,27 @@ impl InputText {
     }
 
     pub fn delete_letter(&mut self) -> Option<String> {
-        remove_last_grapheme(&mut self.text)
+        let start = self.last_grapheme_start();
+        if start == self.text.len() {
+            return None;
+        }
+        let removed = self.text.split_off(start);
+        self.count -= 1;
+        Some(removed)
     }
 
     /// Keeps the first `count` graphemes, returning how many were removed.
     pub fn truncate_graphemes(&mut self, count: usize) -> usize {
-        let removed = self.grapheme_count().saturating_sub(count);
+        let removed = self.count.saturating_sub(count);
         if let Some(range) = grapheme_byte_range(&self.text, count) {
             self.text.truncate(range.start);
+            self.count = count;
         }
         removed
     }
 
     pub fn grapheme_count(&self) -> usize {
-        grapheme_count(&self.text)
+        self.count
     }
 
     pub fn as_str(&self) -> &str {
@@ -82,13 +99,49 @@ impl InputText {
     }
 
     fn last_grapheme(&self) -> Option<&str> {
-        grapheme_at(&self.text, grapheme_count(&self.text).saturating_sub(1))
+        self.text.graphemes(true).next_back()
+    }
+
+    /// Byte index where the last grapheme starts; the text's length when it is empty.
+    fn last_grapheme_start(&self) -> usize {
+        self.text
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(self.text.len(), |(start, _)| start)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appending_matches_normalizing_the_whole_text() {
+        let cases = [
+            "plain words here",
+            "cafe\u{0301} e\u{0301}\u{0323} a\u{0308}\u{0304}",
+            "\u{1100}\u{1161}\u{11A8} \u{1100}\u{1161}",
+            "🇩🇪🇺🇸🇫",
+            "👩\u{200D}💻 👍🏽 x",
+            "a\r\nb",
+            "e\u{0301}\u{0301}",
+        ];
+        for case in cases {
+            let mut text = InputText::default();
+            let mut typed = String::new();
+            for c in case.chars() {
+                text.append(c);
+                typed.push(c);
+                let whole = normalize(&typed);
+                assert_eq!(text.as_str(), whole, "{case:?} after {typed:?}");
+                assert_eq!(text.grapheme_count(), grapheme_count(&whole), "{case:?} after {typed:?}");
+            }
+            while text.delete_letter().is_some() {
+                assert_eq!(text.grapheme_count(), grapheme_count(text.as_str()));
+            }
+            assert_eq!((text.as_str(), text.grapheme_count()), ("", 0));
+        }
+    }
 
     #[test]
     fn append_precomposed_produces_added() {
