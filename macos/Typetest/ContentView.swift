@@ -14,7 +14,7 @@ struct ContentView: View {
         } else {
             switch model.screen {
             case .picker:
-                ProfilePicker(model: model)
+                StartScreen(model: model)
             case .loading:
                 VStack(spacing: 12) {
                     ProgressView()
@@ -35,7 +35,7 @@ struct ContentView: View {
                     }
                     TypingView(model: model)
                     if model.state != .typing {
-                        ResultsView(state: model.state, metrics: model.metrics, inProfile: model.profileName != nil)
+                        ResultsView(state: model.state, metrics: model.metrics, inProfile: model.runName != nil)
                     }
                 }
                 .padding(32)
@@ -44,9 +44,10 @@ struct ContentView: View {
     }
 }
 
-/// The start screen: the profiles from `config.toml`, ⌘1 to ⌘9 for the first nine.
-struct ProfilePicker: View {
-    let model: TypingModel
+/// The start screen: a profile fills in source, generator, drill and parameters, which can be
+/// changed before starting. ⌘1 to ⌘9 start the first nine profiles as they are.
+struct StartScreen: View {
+    @Bindable var model: TypingModel
 
     var body: some View {
         VStack(spacing: 16) {
@@ -58,36 +59,164 @@ struct ProfilePicker: View {
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
             }
-            if model.profiles.isEmpty {
-                Text("Add a [[profiles]] entry to config.toml to start one here,\nor run the app with a file: run.sh <file> [random <n>]")
+            if model.library.sources.isEmpty {
+                Text("Add [[sources]] and [[profiles]] to config.toml to practise here,\nor run the app with a file: run.sh <file> [random <n>]")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             } else {
-                VStack(spacing: 8) {
-                    ForEach(Array(model.profiles.enumerated()), id: \.element.id) { index, profile in
-                        let button = Button(profile.name) { model.startProfile(profile) }
-                            .frame(minWidth: 240)
-                        if index < 9 {
-                            button.keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                        } else {
-                            button
-                        }
-                    }
-                }
-                TimerPicker(model: model)
-                Text("⌘1 to ⌘9 · esc ends a profile")
+                form
+                Button("Start") { model.start() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.generatorId == nil)
+                Text("⏎ start · ⌘1 to ⌘9 start a profile · esc ends a run")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(profileShortcuts)
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                Picker("Profile", selection: Binding(
+                    get: { model.profileId },
+                    set: { id in
+                        if let profile = model.library.profiles.first(where: { $0.id == id }) {
+                            model.selectProfile(profile)
+                        } else {
+                            model.clearProfile()
+                        }
+                    }
+                )) {
+                    Text("None").tag(String?.none)
+                    ForEach(model.library.profiles, id: \.id) { profile in
+                        Text(profile.name).tag(Optional(profile.id))
+                    }
+                }
+                Picker("Source", selection: Binding(
+                    get: { model.sourceId ?? "" },
+                    set: { model.selectSource($0) }
+                )) {
+                    ForEach(model.library.sources, id: \.id) { source in
+                        Text(sourceLabel(source)).tag(source.id)
+                    }
+                }
+                Picker("Generator", selection: Binding(
+                    get: { model.generatorId ?? "" },
+                    set: { model.selectGenerator($0) }
+                )) {
+                    ForEach(model.generators, id: \.id) { generator in
+                        Text(generator.name).tag(generator.id)
+                    }
+                }
+                Picker("Drill", selection: Binding(
+                    get: { model.drillId },
+                    set: { model.selectDrill($0) }
+                )) {
+                    Text("None").tag(String?.none)
+                    ForEach(model.drills, id: \.id) { drill in
+                        Text(drill.name).tag(Optional(drill.id))
+                    }
+                }
+                .disabled(model.drills.isEmpty)
+                TimerPicker(model: model)
+            }
+            if !model.generatorParams.isEmpty {
+                Section(model.generator?.name ?? "Generator") {
+                    ForEach(model.generatorParams, id: \.name) { param in
+                        ParamControl(param: param, value: $model.args[param.name])
+                    }
+                }
+            }
+            if let drill = model.drill, !drill.params.isEmpty {
+                Section(drill.name) {
+                    ForEach(drill.params, id: \.name) { param in
+                        ParamControl(param: param, value: $model.drillArgs[param.name])
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(maxWidth: 460)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func sourceLabel(_ source: SourceInfo) -> String {
+        [source.name, source.language].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Invisible buttons for ⌘1 to ⌘9.
+    private var profileShortcuts: some View {
+        ForEach(Array(model.library.profiles.prefix(9).enumerated()), id: \.element.id) { index, _ in
+            Button("") { model.startProfile(at: index) }
+                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                .hidden()
+        }
     }
 }
 
-/// How long a profile session lasts: it ends after the test in which this much typing time is
-/// reached.
+/// A control for one generator or drill parameter, by its type.
+struct ParamControl: View {
+    let param: Param
+    @Binding var value: ParamValue?
+
+    var body: some View {
+        let label = param.name.replacingOccurrences(of: "_", with: " ")
+        switch param.kind {
+        case .integer(let min, let max):
+            let range = Int(min ?? Int64(Int32.min))...Int(max ?? Int64(Int32.max))
+            let binding = Binding<Int>(
+                get: { if case .integer(let v) = value ?? param.defaultValue { Int(v) } else { 0 } },
+                set: { value = .integer(value: Int64(Swift.min(Swift.max($0, range.lowerBound), range.upperBound))) }
+            )
+            LabeledContent(label) {
+                HStack(spacing: 4) {
+                    TextField(label, value: binding, format: .number)
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 80)
+                    Stepper(label, value: binding, in: range)
+                        .labelsHidden()
+                }
+            }
+        case .number(let min, let max):
+            let binding = Binding<Double>(
+                get: {
+                    switch value ?? param.defaultValue {
+                    case .number(let v): v
+                    case .integer(let v): Double(v)
+                    default: 0
+                    }
+                },
+                set: { value = .number(value: Swift.min(Swift.max($0, min ?? -.infinity), max ?? .infinity)) }
+            )
+            LabeledContent(label) {
+                TextField(label, value: binding, format: .number)
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 80)
+            }
+        case .boolean:
+            Toggle(label, isOn: Binding(
+                get: { if case .boolean(let v) = value ?? param.defaultValue { v } else { false } },
+                set: { value = .boolean(value: $0) }
+            ))
+        case .choice(let options):
+            Picker(label, selection: Binding(
+                get: { if case .text(let v) = value ?? param.defaultValue { v } else { "" } },
+                set: { value = .text(value: $0) }
+            )) {
+                ForEach(options, id: \.self) { Text($0).tag($0) }
+            }
+        }
+    }
+}
+
+/// How long a run lasts: it ends after the test in which this much typing time is reached.
 struct TimerPicker: View {
     @Bindable var model: TypingModel
 
@@ -101,6 +230,5 @@ struct TimerPicker: View {
             }
         }
         .pickerStyle(.menu)
-        .frame(width: 240)
     }
 }

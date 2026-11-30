@@ -4,14 +4,15 @@ import Observation
 /// The app's state around one `Session` from Rust. All typing rules live in Rust; this only
 /// forwards keystrokes and keeps the latest `Display` for the view.
 ///
-/// Tests come either from a file given on the command line, or from a profile in
-/// `config.toml` picked on the start screen, which runs its script between tests.
+/// Tests come either from a file given on the command line, or from the practice library in
+/// `config.toml`: a source, generator and drill picked on the start screen (usually through a
+/// profile), whose scripts run between tests.
 @Observable
 final class TypingModel {
     enum Screen {
-        /// The start screen listing the profiles.
+        /// The start screen: profiles, sources, generators, drills.
         case picker
-        /// A profile's script is preparing the next test.
+        /// The scripts are preparing the next test.
         case loading
         case test
     }
@@ -24,14 +25,22 @@ final class TypingModel {
 
     private(set) var screen = Screen.picker
     private(set) var error: String?
-    /// Profiles in `config.toml`, for the start screen.
-    private(set) var profiles: [ProfileInfo] = []
-    /// Shown on the start screen, e.g. that a profile finished or failed.
+    /// The library in `config.toml`, for the start screen.
+    private(set) var library = Library(sources: [], generators: [], drills: [], profiles: [])
+    /// What the start screen will run. Picking a profile fills it in; the pieces and
+    /// parameters can then be changed for this start (the profile's test options still apply).
+    private(set) var profileId: String?
+    private(set) var sourceId: String?
+    private(set) var generatorId: String?
+    private(set) var drillId: String?
+    var args: [String: ParamValue] = [:]
+    var drillArgs: [String: ParamValue] = [:]
+    /// Shown on the start screen, e.g. that a run finished or failed.
     private(set) var notice: String?
-    /// The running profile's name; `nil` for a test from a file.
-    private(set) var profileName: String?
-    /// Minutes of typing after which a profile session ends; `nil` for no timer. Remembered
-    /// between launches.
+    /// The running selection's name; `nil` for a test from a file.
+    private(set) var runName: String?
+    /// Minutes of typing after which a run ends; `nil` for no timer. Remembered between
+    /// launches.
     var timerMinutes: Double? = UserDefaults.standard.object(forKey: "timerMinutes") as? Double {
         didSet { UserDefaults.standard.set(timerMinutes, forKey: "timerMinutes") }
     }
@@ -81,7 +90,7 @@ final class TypingModel {
             restart()
         case .success(nil):
             self.arguments = nil
-            loadProfiles()
+            refreshLibrary()
         case .failure(let error):
             self.arguments = nil
             self.error = error.message
@@ -89,24 +98,116 @@ final class TypingModel {
         observeApp()
     }
 
-    // MARK: - Profiles
+    // MARK: - Library
 
-    private func loadProfiles() {
+    /// Reads the library again, so edits to `config.toml` show up on the start screen. Keeps
+    /// what is picked while it still exists.
+    private func refreshLibrary() {
         do {
-            profiles = try listProfiles()
+            library = try Typetest.loadLibrary()
         } catch {
             self.error = Self.message(for: error)
+            return
+        }
+        if let sourceId, library.sources.contains(where: { $0.id == sourceId }),
+           generators.contains(where: { $0.id == generatorId }) {
+            return
+        }
+        let remembered = UserDefaults.standard.string(forKey: "profile")
+        if let profile = library.profiles.first(where: { $0.id == remembered }) ?? library.profiles.first {
+            selectProfile(profile)
+        } else if sourceId == nil, let source = library.sources.first {
+            selectSource(source.id)
         }
     }
 
-    func startProfile(_ profile: ProfileInfo) {
+    var source: SourceInfo? { library.sources.first { $0.id == sourceId } }
+    var generator: GeneratorInfo? { library.generators.first { $0.id == generatorId } }
+    var drill: DrillInfo? { library.drills.first { $0.id == drillId } }
+
+    /// The generators that take the chosen source.
+    var generators: [GeneratorInfo] {
+        let ids = source?.generators ?? []
+        return library.generators.filter { ids.contains($0.id) }
+    }
+
+    /// The drills that take the chosen generator.
+    var drills: [DrillInfo] {
+        let ids = generator?.drills ?? []
+        return library.drills.filter { ids.contains($0.id) }
+    }
+
+    /// The generator's parameters the controls show: not those the drill sets itself.
+    var generatorParams: [Param] {
+        let driven = drill?.drives ?? []
+        return (generator?.params ?? []).filter { !driven.contains($0.name) }
+    }
+
+    func selectProfile(_ profile: ProfileInfo) {
+        profileId = profile.id
+        UserDefaults.standard.set(profile.id, forKey: "profile")
+        sourceId = profile.source
+        generatorId = profile.generator
+        drillId = profile.drill
+        args = defaults(generator?.params).merging(profile.args) { $1 }
+        drillArgs = defaults(drill?.params).merging(profile.drillArgs) { $1 }
+    }
+
+    /// No profile: only the pieces and parameters picked here, with the config's options.
+    func clearProfile() {
+        profileId = nil
+        UserDefaults.standard.removeObject(forKey: "profile")
+    }
+
+    func selectSource(_ id: String) {
+        sourceId = id
+        if let generatorId, source?.generators.contains(generatorId) == true { return }
+        selectGenerator(source?.generators.first)
+    }
+
+    func selectGenerator(_ id: String?) {
+        guard id != generatorId else { return }
+        generatorId = id
+        args = defaults(generator?.params)
+        if let drillId, generator?.drills.contains(drillId) == true { return }
+        selectDrill(nil)
+    }
+
+    func selectDrill(_ id: String?) {
+        guard id != drillId else { return }
+        drillId = id
+        drillArgs = defaults(drill?.params)
+    }
+
+    private func defaults(_ params: [Param]?) -> [String: ParamValue] {
+        Dictionary(uniqueKeysWithValues: (params ?? []).map { ($0.name, $0.defaultValue) })
+    }
+
+    /// Starts the profile at `index` as it is in the config (⌘1 to ⌘9).
+    func startProfile(at index: Int) {
+        guard library.profiles.indices.contains(index) else { return }
+        selectProfile(library.profiles[index])
+        start()
+    }
+
+    /// Runs what the start screen shows.
+    func start() {
+        guard let sourceId, let generatorId else { return }
+        let selection = RunSelection(
+            profile: profileId,
+            source: sourceId,
+            generator: generatorId,
+            drill: drillId,
+            args: args,
+            drillArgs: drillId == nil ? [:] : drillArgs
+        )
         do {
-            run = try ProfileRun(id: profile.id, timer: timerMinutes)
+            run = try ProfileRun(selection: selection, timer: timerMinutes)
         } catch {
             notice = Self.message(for: error)
             return
         }
-        profileName = profile.name
+        runName = run?.name()
         notice = nil
         advance(nil)
     }
@@ -127,6 +228,8 @@ final class TypingModel {
                 case .success(.finished):
                     if run.timerReached(), let minutes = self.timerMinutes {
                         self.backToPicker(notice: "\(Int(minutes)) minutes typed: the timer ended “\(run.name())”")
+                    } else if let message = run.finishedMessage() {
+                        self.backToPicker(notice: message)
                     } else {
                         self.backToPicker(notice: "“\(run.name())” finished")
                     }
@@ -151,21 +254,21 @@ final class TypingModel {
         endTest()
         run = nil
         session = nil
-        profileName = nil
+        runName = nil
         self.notice = notice
         screen = .picker
-        loadProfiles()
+        refreshLibrary()
     }
 
     // MARK: - Keys around the test
 
-    /// Return: the next test of a profile, once this one is over.
+    /// Return: the next test of a run, once this one is over.
     func next() {
         guard run != nil, screen == .test, state != .typing else { return }
         advance(state == .done ? .done : .failed)
     }
 
-    /// Esc: a profile ends (recording the test as it ended); a test from a file quits the app.
+    /// Esc: a run ends (recording the test as it ended); a test from a file quits the app.
     func escape() {
         guard let run else {
             NSApp.terminate(nil)

@@ -2264,6 +2264,7 @@ dependencies = [
  "profiles",
  "rand 0.9.2",
  "thiserror 2.0.19",
+ "toml 0.8.23",
  "uniffi",
 ]
 

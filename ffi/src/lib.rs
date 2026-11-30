@@ -9,7 +9,10 @@ uniffi::setup_scaffolding!();
 
 mod profile;
 
-pub use profile::{list_profiles, ProfileInfo, ProfileRun, ProfileStep, ProfileTest, RunOutcome};
+pub use profile::{
+    load_library, DrillInfo, GeneratorInfo, Library, Param, ParamKind, ParamValue, ProfileInfo, ProfileRun, ProfileStep,
+    ProfileTest, RunOutcome, RunSelection, SourceInfo,
+};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
