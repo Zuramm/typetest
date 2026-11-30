@@ -290,9 +290,9 @@ mod tests {
         let rows = rows(&[], None, Instant::now());
         assert_eq!(rows[0].trim(), "");
         assert_eq!(rows[1].trim(), "");
-        // Zone ends at ±10% (4 columns from the middle) and ±25% (10 columns).
-        assert_eq!(rows[2], "──────────┴─────┴───┼───┴─────┴──────────");
-        assert_eq!(rows[3], "-100ms             0ms             +100ms");
+        // Zone ends at ±10% (3 columns from the middle) and ±25% (8 columns).
+        assert_eq!(rows[2], "────────────┴────┴──┼──┴────┴────────────");
+        assert_eq!(rows[3], "-120ms             0ms             +120ms");
     }
 
     #[test]
@@ -305,10 +305,10 @@ mod tests {
     #[test]
     fn zones_widen_from_center() {
         assert_eq!(zone_at(20), HitZone::Perfect);
-        assert_eq!(zone_at(24), HitZone::Perfect);
-        assert_eq!(zone_at(25), HitZone::Acceptable);
-        assert_eq!(zone_at(30), HitZone::Acceptable);
-        assert_eq!(zone_at(31), HitZone::OffBeat);
+        assert_eq!(zone_at(23), HitZone::Perfect);
+        assert_eq!(zone_at(24), HitZone::Acceptable);
+        assert_eq!(zone_at(28), HitZone::Acceptable);
+        assert_eq!(zone_at(29), HitZone::OffBeat);
         assert_eq!(zone_at(0), HitZone::OffBeat);
     }
 
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(rows[4].find('├'), Some(13));
         assert_eq!(rows[4].chars().position(|c| c == '┤'), Some(27));
         assert!(rows[4].contains("σ 0ms"));
-        assert_eq!(rows[5], "-100ms             0ms             +100ms");
+        assert_eq!(rows[5], "-120ms             0ms             +120ms");
     }
 
     #[test]

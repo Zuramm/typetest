@@ -69,7 +69,7 @@ impl HitReference {
         }
     }
 
-    /// Labels for the track's early and late edge: `-100ms`/`+100ms`, or `-50%`/`+50%` in
+    /// Labels for the track's early and late edge: `-100ms`/`+100ms`, or `-60%`/`+60%` in
     /// core mode.
     pub fn edge_labels(self) -> (String, String) {
         let edge = match self.edge_ms() {
@@ -84,7 +84,7 @@ impl HitReference {
 /// the same at any speed.
 pub const PERFECT_SHARE: f64 = 0.10;
 pub const ACCEPTABLE_SHARE: f64 = 0.25;
-pub const TRACK_SHARE: f64 = 0.50;
+pub const TRACK_SHARE: f64 = 0.60;
 
 /// Intervals longer than this are pauses, not rhythm, and produce no hit.
 pub const MAX_INTERVAL: Duration = Duration::from_secs(2);
@@ -318,15 +318,16 @@ mod tests {
             hits.iter().map(|hit| hit.zone).collect::<Vec<_>>(),
             vec![HitZone::Perfect, HitZone::Acceptable, HitZone::Acceptable]
         );
-        // 50 ms of a 200 ms target is half the track's half-width (100 ms).
-        assert_eq!(hits[1].position, 0.5);
+        // 60 ms of a 200 ms target is half the track's half-width (120 ms).
+        let late = super::hits(&times(start, &[260]), &inputs!["ab"], HitReference::cadence(60.0));
+        assert!((late[0].position - 0.5).abs() < 1e-9, "{}", late[0].position);
     }
 
     #[test]
     fn core_compares_each_interval_with_the_previous_one() {
         let start = Instant::now();
-        let hits = hits(&times(start, &[200, 220, 100]), &inputs!["abcd"], HitReference::Core);
-        assert_eq!(offsets(&hits), vec![20.0, -120.0]);
+        let hits = hits(&times(start, &[200, 220, 80]), &inputs!["abcd"], HitReference::Core);
+        assert_eq!(offsets(&hits), vec![20.0, -140.0]);
         assert_eq!(hits[1].zone, HitZone::OffBeat);
         assert_eq!(hits[1].position, -1.0);
     }
@@ -345,18 +346,18 @@ mod tests {
     fn drift_averages_recent_hits() {
         let start = Instant::now();
         assert_eq!(drift(&[]), None);
-        let mut gaps = vec![300; 20];
-        gaps.extend([100; DRIFT_HITS]);
+        let mut gaps = vec![340; 20];
+        gaps.extend([60; DRIFT_HITS]);
         let inputs = vec![Input::Character('a'); gaps.len() + 1];
         let hits = hits(&times(start, &gaps), &inputs, HitReference::cadence(60.0));
-        // Only the last DRIFT_HITS (all 100 ms early, the early edge) count.
+        // Only the last DRIFT_HITS (all 140 ms early, past the early edge) count.
         let recent = drift(&hits).unwrap();
         assert_eq!(recent.position, -1.0);
-        assert_eq!(recent.offset_ms.round(), -100.0);
-        // The average counts all: 20 at +100 ms (the late edge), 12 at -100 ms.
+        assert_eq!(recent.offset_ms.round(), -140.0);
+        // The average counts all: 20 at +140 ms (past the late edge), 12 at -140 ms.
         let all = average(&hits).unwrap();
         assert_eq!(all.position, (20.0 - 12.0) / 32.0);
-        assert_eq!(all.offset_ms.round(), 25.0);
+        assert_eq!(all.offset_ms.round(), 35.0);
     }
 
     fn hit_at(position: f64, offset_ms: f64) -> Hit {
@@ -410,11 +411,11 @@ mod tests {
 
     #[test]
     fn edge_labels_in_ms_for_cadence_and_share_for_core() {
-        assert_eq!(HitReference::cadence(60.0).edge_ms(), Some(100.0));
+        assert_eq!(HitReference::cadence(60.0).edge_ms(), Some(120.0));
         assert_eq!(
             HitReference::cadence(60.0).edge_labels(),
-            ("-100ms".to_owned(), "+100ms".to_owned())
+            ("-120ms".to_owned(), "+120ms".to_owned())
         );
-        assert_eq!(HitReference::Core.edge_labels(), ("-50%".to_owned(), "+50%".to_owned()));
+        assert_eq!(HitReference::Core.edge_labels(), ("-60%".to_owned(), "+60%".to_owned()));
     }
 }
