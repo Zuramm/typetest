@@ -8,9 +8,9 @@ use std::time::SystemTime;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
+use history::{default_history_path, HistoryStore, Origin, SessionContext, SessionOptions};
 use logic::{
-    default_config_path, generator, CorrectionMode, StopOnError, DeleteWordMode, Difficulty, InputCliOverrides,
+    default_config_path, generator, Arguments, CorrectionMode, Selection, StopOnError, DeleteWordMode, Difficulty, InputCliOverrides,
     RequirementCliOverrides,
     HitErrorBar, PaceCaret, RequirementError, SettingsLookup, SettingsToml, HeaderMode, TestMetadata,
     TestOutcome, TestRequirements,
@@ -117,11 +117,32 @@ struct Args {
     file: Option<PathBuf>,
 
     /// Run a `[[profiles]]` entry from the config instead of a single test, by its id (or full name).
+    /// The flags below override what it sets.
     #[arg(long, value_name = "ID", conflicts_with = "file")]
     profile: Option<String>,
 
-    /// End the profile after this many minutes of typing in this session (after the test that reaches them).
-    #[arg(long, value_name = "MINUTES", requires = "profile", value_parser = parse_minutes)]
+    /// Practice a `[[sources]]` entry from the config, by its id.
+    #[arg(long, value_name = "ID", conflicts_with = "file")]
+    source: Option<String>,
+
+    /// Turn the source into tests with this generator (default: random).
+    #[arg(long, value_name = "ID")]
+    generator: Option<String>,
+
+    /// Run the tests with this drill instead of one suite after another.
+    #[arg(long, value_name = "ID")]
+    drill: Option<String>,
+
+    /// Set a generator parameter, e.g. --arg count=30. Repeatable.
+    #[arg(long = "arg", value_name = "NAME=VALUE")]
+    args: Vec<String>,
+
+    /// Set a drill parameter. Repeatable.
+    #[arg(long = "drill-arg", value_name = "NAME=VALUE")]
+    drill_args: Vec<String>,
+
+    /// End the run after this many minutes of typing in this session (after the test that reaches them).
+    #[arg(long, value_name = "MINUTES", value_parser = parse_minutes)]
     timer: Option<f64>,
 
     /// Load settings from this TOML file.
@@ -218,8 +239,8 @@ struct Args {
     language: Option<String>,
 
     /// Where the test text came from, recorded in history. Used when the input header doesn't set it.
-    #[arg(long, value_name = "TEXT")]
-    source: Option<String>,
+    #[arg(long = "text-source", value_name = "TEXT")]
+    text_source: Option<String>,
 
     #[command(subcommand)]
     generate: Option<GeneratorArgs>,
@@ -273,10 +294,10 @@ fn main() {
     }
 }
 
-/// The profiles of the config `--config`/`--no-config` point to, for the end of `--help`.
+/// The library of the config `--config`/`--no-config` point to, for the end of `--help`.
 /// Read from the raw arguments since clap needs the help text before it parses them; `None`
-/// when there are none or the config can't be read (the error then shows when it is loaded).
-fn profiles_help() -> Option<String> {
+/// when it is empty or the config can't be read (the error then shows when it is loaded).
+fn library_help() -> Option<String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--no-config") {
         return None;
@@ -291,19 +312,60 @@ fn profiles_help() -> Option<String> {
         skip_file: false,
     })
     .ok()?;
-    (!settings.profiles.is_empty())
-        .then(|| format!("Profiles (--profile ID):\n{}", profiles::list(&settings.profiles)))
+    (!settings.sources.is_empty()).then(|| {
+        [
+            settings.list_profiles(),
+            settings.list_sources(),
+            settings.list_generators(),
+            settings.list_drills(),
+        ]
+        .join("\n\n")
+    })
+}
+
+/// `NAME=VALUE` pairs from the command line, typed by the parameters they set (unknown names
+/// are kept as text, so the library check names them).
+fn parse_arguments(
+    pairs: &[String],
+    parameters: &std::collections::BTreeMap<String, logic::ParameterSpec>,
+    flag: &str,
+) -> Result<Arguments, String> {
+    let mut args = Arguments::new();
+    for pair in pairs {
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("{flag} expects NAME=VALUE, got {pair:?}"))?;
+        let value = match parameters.get(name) {
+            Some(spec) => spec.parse(value).map_err(|e| format!("{flag} {name}: {e}"))?,
+            None => logic::ParameterValue::Text(value.to_owned()),
+        };
+        args.insert(name.to_owned(), value);
+    }
+    Ok(args)
 }
 
 fn run() -> Result<(), TuiError> {
     let mut command = Args::command();
-    if let Some(help) = profiles_help() {
+    if let Some(help) = library_help() {
         command = command.after_help(help);
     }
     let cli = Args::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
-    if cli.profile.is_some() && cli.generate.is_some() {
+    let library = cli.profile.is_some() || cli.source.is_some();
+    if library && cli.generate.is_some() {
         Args::command()
-            .error(ErrorKind::ArgumentConflict, "--profile cannot be used with the random subcommand")
+            .error(ErrorKind::ArgumentConflict, "--profile and --source cannot be used with the random subcommand")
+            .exit();
+    }
+    let library_only = [
+        (cli.generator.is_some(), "--generator"),
+        (cli.drill.is_some(), "--drill"),
+        (!cli.args.is_empty(), "--arg"),
+        (!cli.drill_args.is_empty(), "--drill-arg"),
+        (cli.timer.is_some(), "--timer"),
+    ];
+    if let (false, Some((_, flag))) = (library, library_only.iter().find(|(set, _)| *set)) {
+        Args::command()
+            .error(ErrorKind::MissingRequiredArgument, format!("{flag} needs --profile or --source"))
             .exit();
     }
 
@@ -311,6 +373,45 @@ fn run() -> Result<(), TuiError> {
         config_path: cli.config.as_deref(),
         skip_file: cli.no_config,
     })?;
+    // Config, then the profile's options, then the flags.
+    let mut selection = None;
+    if let Some(key) = cli.profile.as_deref() {
+        let profile = profiles::find_profile(&settings, key)?.clone();
+        settings.apply(&profile.options);
+        selection = Some(Selection::from_profile(&profile));
+    }
+    if let Some(source) = &cli.source {
+        let selection = selection.get_or_insert_with(|| Selection {
+            generator: logic::DEFAULT_GENERATOR.to_owned(),
+            ..Default::default()
+        });
+        selection.source = source.clone();
+    }
+    if let Some(selection) = &mut selection {
+        if let Some(generator) = &cli.generator {
+            selection.generator = generator.clone();
+        }
+        if let Some(drill) = &cli.drill {
+            selection.drill = Some(drill.clone());
+        }
+        let usage = |message: String| Args::command().error(ErrorKind::InvalidValue, message).exit();
+        let generator_parameters = settings
+            .generator(&selection.generator)
+            .map(|g| g.parameters)
+            .unwrap_or_default();
+        let drill_parameters = selection
+            .drill
+            .as_deref()
+            .and_then(|id| settings.drill(id))
+            .map(|d| d.parameters.clone())
+            .unwrap_or_default();
+        selection
+            .args
+            .extend(parse_arguments(&cli.args, &generator_parameters, "--arg").unwrap_or_else(usage));
+        selection
+            .drill_args
+            .extend(parse_arguments(&cli.drill_args, &drill_parameters, "--drill-arg").unwrap_or_else(usage));
+    }
     settings.merge_requirements(&RequirementCliOverrides {
         min_wpm: cli.min_wpm,
         min_accuracy: cli.min_accuracy,
@@ -342,10 +443,10 @@ fn run() -> Result<(), TuiError> {
         None
     };
 
-    if let Some(name) = cli.profile.as_deref() {
+    if let Some(selection) = selection {
         let config_path = cli.config.clone().unwrap_or_else(default_config_path);
-        let config_dir = config_path.parent().unwrap_or(Path::new("."));
-        return run_profile(&settings, name, cli.timer, config_dir, &history_path, history.as_mut());
+        let library_dir = settings.library_dir(&config_path);
+        return run_library(&settings, &selection, cli.timer, &library_dir, &history_path, history.as_mut());
     }
 
     let mut rng = rand::rng();
@@ -365,7 +466,7 @@ fn run() -> Result<(), TuiError> {
     let metadata = header.or(TestMetadata {
         title: cli.title,
         language: cli.language,
-        source: cli.source,
+        source: cli.text_source,
     });
 
     let random_words = cli.generate.as_ref().map(|GeneratorArgs::Random { words }| *words);
@@ -393,7 +494,7 @@ fn run() -> Result<(), TuiError> {
         hit_reference: settings.hit_reference(),
     };
     let requirements = settings.requirements();
-    let ran = run_test(&test, &metadata, &requirements, options, history.as_mut(), None)?;
+    let ran = run_test(&test, &metadata, &requirements, options, history.as_mut(), Origin::default())?;
     match ran.outcome {
         TestOutcome::Done => Ok(ran.check?),
         TestOutcome::Error => Ok(()),
@@ -402,29 +503,32 @@ fn run() -> Result<(), TuiError> {
     }
 }
 
-/// Runs the `[[profiles]]` entry `name` until its script finishes or a test is canceled.
-fn run_profile(
+/// Runs a selection from the library until its drill finishes, its timer ends it, or a test is
+/// canceled.
+fn run_library(
     settings: &SettingsToml,
-    name: &str,
+    selection: &Selection,
     timer: Option<f64>,
-    config_dir: &Path,
+    library_dir: &Path,
     history_path: &Path,
     mut history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
-    let mut profile = profiles::Profile::load(settings, name, config_dir, history_path)?;
-    profile.set_timer(timer)?;
-    // So the script's own relative paths (io.open, require) agree with exec and read_lines.
-    std::env::set_current_dir(profile.cwd()).map_err(|source| TuiError::ReadFile {
-        path: profile.cwd().to_owned(),
+    let mut run = profiles::Run::new(settings, selection, library_dir, history_path)?;
+    run.set_timer(timer)?;
+    // So the scripts' own relative paths (io.open, require) agree with exec and read_lines.
+    std::env::set_current_dir(run.cwd()).map_err(|source| TuiError::ReadFile {
+        path: run.cwd().to_owned(),
         source,
     })?;
 
     let mut result = None;
     loop {
-        let test = match profile.next(settings, result.take())? {
+        let test = match run.next(settings, result.take())? {
             profiles::Step::Finished => {
-                if let (true, Some(minutes)) = (profile.timer_reached(), timer) {
-                    eprintln!("{} minutes typed, the timer ended \"{}\".", minutes, profile.name());
+                if let (true, Some(minutes)) = (run.timer_reached(), timer) {
+                    eprintln!("{} minutes typed, the timer ended \"{}\".", minutes, run.name());
+                } else if let Some(message) = run.finished_message() {
+                    eprintln!("{message}");
                 }
                 return Ok(());
             }
@@ -439,13 +543,20 @@ fn run_profile(
             hit_reference: test.settings.hit_reference(),
         };
         let requirements = test.settings.requirements();
+        let origin = &test.origin;
         let ran = run_test(
             &test.text,
             &test.metadata,
             &requirements,
             options,
             history.as_deref_mut(),
-            Some(profile.id()),
+            Origin {
+                profile: origin.profile.as_deref(),
+                generator: Some(&origin.generator),
+                drill: origin.drill.as_deref(),
+                suite: origin.suite,
+                suite_title: origin.suite_title.as_deref(),
+            },
         )?;
         let outcome = match ran.outcome {
             TestOutcome::Done => profiles::Outcome::Done,
@@ -471,7 +582,7 @@ fn run_test(
     requirements: &TestRequirements,
     options: SessionOptions,
     history: Option<&mut HistoryStore>,
-    profile: Option<&str>,
+    origin: Origin,
 ) -> Result<Ran, TuiError> {
     let started_at = SystemTime::now();
     let mut model = Model::new(
@@ -508,7 +619,7 @@ fn run_test(
         if let Some(store) = history {
             let context = SessionContext {
                 client: "tui",
-                profile,
+                origin,
                 title: metadata.title.as_deref(),
                 language: metadata.language.as_deref(),
                 source: metadata.source.as_deref(),

@@ -1,29 +1,42 @@
-//! Practice profiles: `[[profiles]]` entries in `config.toml` that run a series of tests.
+//! Running the practice library: a source, a generator and an optional drill from
+//! `config.toml` (see `logic::library`), usually bundled in a profile.
 //!
-//! A profile is either a Lua `script` or a shell `command` whose output is the test text,
-//! repeated until canceled. A script runs as a coroutine: `typetest.run{...}` pauses it, the
-//! frontend runs the test and resumes it with the result, so the same profile works in every
-//! frontend. Canceling a test ends the profile; the script is not resumed.
+//! - The **source** is a table `{id, name, language, category, file, list}`; `list` (the file's
+//!   non-empty lines) is read the first time a script uses it, once per run.
+//! - A **generator** is a Lua script that gets the globals `source` and `args` (its parameters,
+//!   defaults filled in) and returns a suite: `{title = ..., tests = {{text = ..., title = ...},
+//!   ...}}`, where a plain string stands for a suite of one test and a test may be a plain
+//!   string too. `random` and `verbatim` are built in.
+//! - A **drill** is a Lua script that runs tests. It gets `source`, `args` (its own parameters)
+//!   and `generator`, a function `generator(args, source)` returning a suite; both arguments
+//!   are optional and override the run's. It runs as a coroutine: `typetest.run(test)` pauses
+//!   it, the frontend runs the test and resumes it with the result, so the same drill works in
+//!   every frontend. When the drill returns, the run is over; a string it returns is shown
+//!   as the reason (see [`Run::finished_message`]). Without a drill, each suite runs
+//!   from top to bottom, every test repeated until it meets its requirements, and then the
+//!   next suite is generated, until the run is canceled or its timer ends it.
 //!
 //! The `typetest` table scripts get:
 //!
 //! - `run{text = ..., title, language, source, rules = {...}, requirements = {...},
-//!   pace_caret, hit_error_bar, standardize_typography}` runs one test and returns
-//!   `{outcome = "done" | "failed", wpm, accuracy, consistency, duration, met_requirements}`
-//!   (accuracy and consistency in percent, duration in seconds). Fields left out come from
-//!   `config.toml`; `rules` and `requirements` take the keys of `[input]` and `[requirements]`.
-//!   With `retry = true` the same test repeats until it meets its requirements (`retry = 3`:
-//!   at most three attempts); the result then also has `attempts`.
-//! - `typed_minutes()` is the typing time of this session so far, and `timer` the session's
-//!   time limit in minutes (nil without one, see [`Profile::set_timer`]): the profile ends after
-//!   the test that reaches it, whatever the script would do next.
-//! - `status(text)` sets the title of the following tests that don't set their own.
-//! - `exec(command)` runs a shell command in the profile's directory and returns its output;
+//!   pace_caret, hit_error_bar, standardize_typography, retry}` runs one test and returns
+//!   `{outcome = "done" | "failed", wpm, accuracy, consistency, duration, met_requirements,
+//!   attempts}` (accuracy and consistency in percent, duration in seconds). Pass the tests of
+//!   a suite as they are (fields may be added), so the title shows the position in the suite
+//!   and history records it. Fields left out come from the run's settings; `rules` and
+//!   `requirements` take the keys of `[input]` and `[requirements]`. With `retry = true` the
+//!   same test repeats until it meets its requirements (`retry = 3`: at most three attempts).
+//!   Only drills can run tests.
+//! - `typed_minutes()` is the typing time of this run so far, and `timer` the run's time limit
+//!   in minutes (nil without one, see [`Run::set_timer`]): the run ends after the test that
+//!   reaches it, whatever the drill would do next.
+//! - `status(text)` sets the title of the following tests that don't have their own.
+//! - `exec(command)` runs a shell command in the library directory and returns its output;
 //!   a failing command is an error.
 //! - `read_lines(path)` returns a file's non-empty lines.
-//! - `random(words, n)` and `permutate(words, combination, repetition)` build test texts like
-//!   the `random` generator.
-//! - `state()` returns a table that is saved for the profile and comes back next time.
+//! - `random(words, n)` and `permutate(words, combination, repetition)` build test texts.
+//! - `state()` returns a table that is saved for the profile (or the drill and source) and
+//!   comes back next time.
 //! - `weighted_random(items, weights, n)` picks `n` items (with repeats) by weight, and
 //!   `shuffle(list)` returns the list in random order.
 //! - `history` answers questions about past tests without SQL, see [`history`]: `path`,
@@ -34,69 +47,55 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use logic::{
-    CorrectionMode, DeleteWordMode, Difficulty, HeaderMode, HitErrorBar, PaceCaret, ProfileSection, SettingsToml, StopOnError,
+    Arguments, HeaderMode, LibraryError, OptionOverrides, ProfileSection, Resolved, Selection, SettingsToml,
     TestMetadata, TestRequirements, TestRunner,
 };
 use mlua::serde::SerializeOptions;
 use mlua::thread::ThreadStatus;
-use mlua::{Lua, LuaSerdeExt, Table, Thread, Value, Variadic};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Thread, Value, Variadic};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod history;
 
-use std::sync::{Arc, Mutex};
-
 #[derive(Debug, Error)]
-pub enum ProfileError {
-    #[error("no profile {key:?} in the config\n\n{}", available_list(available))]
-    NotFound { key: String, available: Vec<ProfileSection> },
+pub enum RunError {
+    #[error(transparent)]
+    Library(#[from] LibraryError),
 
-    #[error("profile {name:?} needs either `script` or `command`, not {what}")]
-    InvalidEntry { name: String, what: &'static str },
+    #[error("no profile {key:?} in the config\n\n{available}")]
+    NoProfile { key: String, available: String },
 
-    #[error("failed to read profile script {}", path.display())]
-    ReadScript { path: PathBuf, source: io::Error },
+    #[error("failed to read {what} script {}", path.display())]
+    ReadScript {
+        what: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
 
-    #[error("profile {name:?}: {source}")]
+    #[error("{name}: {source}")]
     Lua { name: String, source: mlua::Error },
 
-    #[error("profile {name:?}: typetest.run got an invalid test: {source}")]
+    #[error("{name}: typetest.run got an invalid test: {source}")]
     InvalidTest { name: String, source: mlua::Error },
 
-    #[error("failed to save the state of profile {name:?} to {}", path.display())]
+    #[error("failed to save the state of {name} to {}", path.display())]
     SaveState { name: String, path: PathBuf, source: io::Error },
 }
 
-fn available_list(profiles: &[ProfileSection]) -> String {
-    if profiles.is_empty() {
-        "There are no [[profiles]] in the config.".to_owned()
-    } else {
-        format!("Profiles (--profile ID):\n{}", list(profiles))
-    }
+/// The `[[profiles]]` entry with the id (or full name) `key`.
+pub fn find_profile<'a>(settings: &'a SettingsToml, key: &str) -> Result<&'a ProfileSection, RunError> {
+    settings.profile(key).ok_or_else(|| RunError::NoProfile {
+        key: key.to_owned(),
+        available: settings.list_profiles(),
+    })
 }
 
-/// The profiles as aligned `id  name` lines, for help texts and errors. The name is left out
-/// where it is the same as the id.
-pub fn list(profiles: &[ProfileSection]) -> String {
-    let ids: Vec<String> = profiles.iter().map(ProfileSection::id).collect();
-    let width = ids.iter().map(|id| id.chars().count()).max().unwrap_or(0);
-    ids.iter()
-        .zip(profiles)
-        .map(|(id, profile)| {
-            if *id == profile.name {
-                format!("  {id}")
-            } else {
-                format!("  {id:<width$}  {}", profile.name)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// How a test ended, as reported back to the script. Canceled tests end the profile instead.
+/// How a test ended, as reported back to the drill. Canceled tests end the run instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
@@ -104,7 +103,7 @@ pub enum Outcome {
     Failed,
 }
 
-/// What `typetest.run` returns to the script.
+/// What `typetest.run` returns to the drill.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TestResult {
     pub outcome: Outcome,
@@ -142,29 +141,17 @@ impl TestResult {
     }
 }
 
-/// The keys of `[input]`, each optional.
-#[derive(Debug, Clone, Default, Deserialize)]
+/// Where a test sits in the suite it came from; set by the generator wrapper.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RulesSpec {
-    pub difficulty: Option<Difficulty>,
-    pub delete_word_on_mistake: Option<bool>,
-    pub delete_word_on_backspace: Option<bool>,
-    pub delete_word_mode: Option<DeleteWordMode>,
-    pub delete_word_stop_at_punctuation: Option<bool>,
-    pub stop_on_error: Option<StopOnError>,
-    pub correction: Option<CorrectionMode>,
+pub struct SuiteRef {
+    pub id: i64,
+    pub title: Option<String>,
+    pub index: usize,
+    pub count: usize,
 }
 
-/// The keys of `[requirements]`, each optional.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequirementsSpec {
-    pub min_wpm: Option<f64>,
-    pub min_accuracy: Option<f64>,
-    pub min_consistency: Option<f64>,
-}
-
-/// The table a script passes to `typetest.run`.
+/// The table a drill passes to `typetest.run`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestSpec {
@@ -172,84 +159,45 @@ pub struct TestSpec {
     pub title: Option<String>,
     pub language: Option<String>,
     pub source: Option<String>,
-    pub rules: Option<RulesSpec>,
-    pub requirements: Option<RequirementsSpec>,
-    pub pace_caret: Option<PaceCaret>,
-    pub hit_error_bar: Option<HitErrorBar>,
-    pub standardize_typography: Option<bool>,
+    pub suite: Option<SuiteRef>,
+    #[serde(flatten)]
+    pub options: OptionOverrides,
+}
+
+/// Which library pieces a test came from, for history.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TestOrigin {
+    pub profile: Option<String>,
+    pub source: String,
+    pub generator: String,
+    pub drill: Option<String>,
+    pub suite: Option<i64>,
+    pub suite_title: Option<String>,
 }
 
 /// A test ready for a frontend to run.
 #[derive(Debug, Clone)]
 pub struct PreparedTest {
     pub text: String,
+    /// Title, language and source (the source's id, unless the drill set another).
     pub metadata: TestMetadata,
-    /// The config with the test's overrides applied; use its `input_rules()`,
+    pub origin: TestOrigin,
+    /// The run's settings with the test's overrides applied; use its `input_rules()`,
     /// `requirements()`, `pace_wpm()` and `hit_reference()`.
     pub settings: SettingsToml,
 }
 
-impl TestSpec {
-    /// Applies the overrides to `base`. The text may start with a metadata header, as a
-    /// generator's output may; the spec's own fields win over it.
-    pub fn prepare(self, base: &SettingsToml) -> PreparedTest {
-        let mut settings = base.clone();
-        if let Some(rules) = self.rules {
-            let input = &mut settings.input;
-            input.difficulty = rules.difficulty.unwrap_or(input.difficulty);
-            input.delete_word_on_mistake = rules.delete_word_on_mistake.unwrap_or(input.delete_word_on_mistake);
-            input.delete_word_on_backspace =
-                rules.delete_word_on_backspace.unwrap_or(input.delete_word_on_backspace);
-            input.delete_word_mode = rules.delete_word_mode.unwrap_or(input.delete_word_mode);
-            input.delete_word_stop_at_punctuation = rules
-                .delete_word_stop_at_punctuation
-                .unwrap_or(input.delete_word_stop_at_punctuation);
-            input.stop_on_error = rules.stop_on_error.unwrap_or(input.stop_on_error);
-            input.correction = rules.correction.unwrap_or(input.correction);
-        }
-        if let Some(requirements) = self.requirements {
-            let section = &mut settings.requirements;
-            section.min_wpm = requirements.min_wpm.unwrap_or(section.min_wpm);
-            section.min_accuracy = requirements.min_accuracy.unwrap_or(section.min_accuracy);
-            section.min_consistency = requirements.min_consistency.unwrap_or(section.min_consistency);
-        }
-        settings.merge_display(self.pace_caret, self.hit_error_bar);
-        if let Some(standardize) = self.standardize_typography {
-            settings.text.standardize_typography = standardize;
-        }
-
-        let trimmed = self.text.trim_end();
-        let (header, body) = logic::split_header(trimmed, HeaderMode::Auto)
-            .unwrap_or((TestMetadata::default(), trimmed));
-        let metadata = TestMetadata {
-            title: self.title,
-            language: self.language,
-            source: self.source,
-        }
-        .or(header);
-        let text = if settings.text.standardize_typography {
-            logic::standardize_typography(body)
-        } else {
-            body.to_owned()
-        };
-        PreparedTest {
-            text,
-            metadata,
-            settings,
-        }
-    }
-}
-
 pub enum Step {
-    /// Run this test, then pass its result to [`Profile::next`].
+    /// Run this test, then pass its result to [`Run::next`].
     Test(Box<PreparedTest>),
-    /// The profile is done.
+    /// The run is over.
     Finished,
 }
 
-/// Wraps `run` (yields the spec to the frontend) and `status` around the Rust functions.
+/// Sets up `run`, `status`, the generator wrapper and the drill's environment, and returns
+/// the drill as a function.
 const PRELUDE: &str = r#"
-local typetest = ...
+local typetest, internal = ...
 local status = nil
 function typetest.status(text)
   status = text
@@ -278,7 +226,7 @@ function typetest.run(spec)
   while true do
     attempts = attempts + 1
     if attempts > 1 then
-      test.title = (title and title .. " · " or "") .. "attempt " .. attempts
+      test.title = (title or internal.default_title) .. " · attempt " .. attempts
     end
     local result = coroutine.yield(test)
     result.attempts = attempts
@@ -288,21 +236,84 @@ function typetest.run(spec)
     end
   end
 end
+
+local function copy(t)
+  local c = {}
+  for k, v in pairs(t) do c[k] = v end
+  return c
+end
+
+-- A generator's result as a suite: every test a table with `text`, `title` and `suite`.
+local function suite_of(result, where)
+  if type(result) == "string" then
+    result = { tests = { result } }
+  end
+  if type(result) ~= "table" or type(result.tests) ~= "table" or #result.tests == 0 then
+    error(where .. " must return a text or a suite {tests = {...}} with at least one test", 0)
+  end
+  local id = internal.suite_id()
+  local tests = {}
+  for i, test in ipairs(result.tests) do
+    if type(test) == "string" then
+      test = { text = test }
+    end
+    if type(test) ~= "table" or type(test.text) ~= "string" then
+      error(where .. ": test " .. i .. " has no text", 0)
+    end
+    tests[i] = {
+      text = test.text,
+      title = test.title or result.title,
+      suite = { id = id, title = result.title, index = i, count = #result.tests },
+    }
+  end
+  return { title = result.title, tests = tests }
+end
+
+local function generator(args, source)
+  local merged = copy(internal.generator_args)
+  if args ~= nil then
+    for k, v in pairs(args) do merged[k] = v end
+  end
+  merged = internal.check_args(merged)
+  local src = internal.source
+  if source ~= nil then
+    src = setmetatable(copy(source), { __index = internal.source })
+  end
+  local env = setmetatable({ source = src, args = merged }, { __index = _G })
+  local chunk = assert(load(internal.generator_code, internal.generator_chunk, "t", env))
+  return suite_of(chunk(), "generator " .. internal.generator_id)
+end
+
+local env = setmetatable(
+  { source = internal.source, args = internal.drill_args, generator = generator },
+  { __index = _G })
+return assert(load(internal.drill_code, internal.drill_chunk, "t", env))
 "#;
 
-/// A command profile: a new test from the command's output each time, until canceled.
-const COMMAND_SCRIPT: &str = r#"
+/// The built-in generators' scripts.
+const RANDOM: &str = "return typetest.random(source.list, args.count)";
+const VERBATIM: &str = r#"return table.concat(source.list, " ")"#;
+
+/// Without a drill: every suite from top to bottom, each test until it meets its requirements.
+const DEFAULT_DRILL: &str = r#"
 while true do
-  typetest.run{ text = typetest.exec(typetest.command) }
+  for _, test in ipairs(generator().tests) do
+    test.retry = true
+    typetest.run(test)
+  end
 end
 "#;
 
 const STATE_KEY: &str = "typetest_state";
 
-pub struct Profile {
+/// One run of a selection: the drill (or the default) as a coroutine, plus the timer.
+pub struct Run {
+    /// The profile's name, or the default title; for messages.
     name: String,
-    id: String,
-    /// The session's timer in minutes: the profile ends once this much is typed.
+    default_title: String,
+    origin: TestOrigin,
+    source_language: Option<String>,
+    /// The run's time limit in minutes: it ends once this much is typed.
     timer: Option<f64>,
     /// Typing time of this run so far, in seconds (first to last keystroke of each test).
     typed_seconds: Arc<Mutex<f64>>,
@@ -310,148 +321,205 @@ pub struct Profile {
     lua: Lua,
     thread: Thread,
     state_path: PathBuf,
+    /// What the drill returned when it ended, if it was a string.
+    finished_message: Option<String>,
 }
 
-impl Profile {
-    /// Loads the `[[profiles]]` entry with the id (or full name) `key`. Relative paths in it
-    /// are relative to `config_dir`, the directory of `config.toml`.
-    pub fn load(
+impl Run {
+    /// Prepares `selection` from `settings`. Relative paths are relative to `library_dir`
+    /// (see `SettingsToml::library_dir`), which is also where commands run.
+    pub fn new(
         settings: &SettingsToml,
-        key: &str,
-        config_dir: &Path,
+        selection: &Selection,
+        library_dir: &Path,
         history_path: &Path,
-    ) -> Result<Self, ProfileError> {
-        let entry = settings
-            .profiles
-            .iter()
-            .find(|entry| entry.id() == key)
-            .or_else(|| settings.profiles.iter().find(|entry| entry.name == key))
-            .ok_or_else(|| ProfileError::NotFound {
-                key: key.to_owned(),
-                available: settings.profiles.clone(),
-            })?;
-        Self::from_entry(entry, config_dir, history_path, &state_dir())
+    ) -> Result<Self, RunError> {
+        Self::with_state_dir(settings, selection, library_dir, history_path, &state_dir())
     }
 
-    fn from_entry(
-        entry: &ProfileSection,
-        config_dir: &Path,
+    fn with_state_dir(
+        settings: &SettingsToml,
+        selection: &Selection,
+        library_dir: &Path,
         history_path: &Path,
         state_dir: &Path,
-    ) -> Result<Self, ProfileError> {
-        let name = entry.name.clone();
-        let lua_error = |source| ProfileError::Lua {
+    ) -> Result<Self, RunError> {
+        let resolved = settings.check_selection(selection)?;
+        let Resolved {
+            source,
+            generator,
+            drill,
+            args,
+            drill_args,
+        } = &resolved;
+
+        let mut names = vec![source.name(), generator.name()];
+        if let Some(drill) = drill {
+            names.push(drill.name());
+        }
+        let default_title = selection.title.clone().unwrap_or_else(|| names.join(" · "));
+        let name = match &selection.profile {
+            Some(id) => settings.profile(id).map_or_else(|| id.clone(), |p| p.name.clone()),
+            None => default_title.clone(),
+        };
+        let lua_error = |source| RunError::Lua {
             name: name.clone(),
             source,
         };
 
-        let (source, chunk_name, default_cwd) = match (&entry.script, &entry.command) {
-            (Some(script), None) => {
-                let path = resolve(config_dir, script);
-                let source = fs::read_to_string(&path).map_err(|source| ProfileError::ReadScript {
-                    path: path.clone(),
-                    source,
-                })?;
-                let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| config_dir.to_owned());
-                (source, path.display().to_string(), dir)
-            }
-            (None, Some(_)) => (COMMAND_SCRIPT.to_owned(), entry.name.clone(), config_dir.to_owned()),
-            (Some(_), Some(_)) => return Err(ProfileError::InvalidEntry { name, what: "both" }),
-            (None, None) => return Err(ProfileError::InvalidEntry { name, what: "neither" }),
+        let read = |what, script: &Path| {
+            let path = logic::expand_home(library_dir, script);
+            fs::read_to_string(&path)
+                .map(|code| (code, format!("@{}", path.display())))
+                .map_err(|source| RunError::ReadScript { what, path, source })
         };
-        let cwd = entry.cwd.as_deref().map_or(default_cwd, |cwd| resolve(config_dir, cwd));
+        let (generator_code, generator_chunk) = match (&generator.script, generator.id.as_str()) {
+            (Some(script), _) => read("generator", script)?,
+            (None, "verbatim") => (VERBATIM.to_owned(), "=verbatim".to_owned()),
+            (None, _) => (RANDOM.to_owned(), "=random".to_owned()),
+        };
+        let (drill_code, drill_chunk) = match drill {
+            Some(drill) => read("drill", &drill.script)?,
+            None => (DEFAULT_DRILL.to_owned(), "=default drill".to_owned()),
+        };
 
         let lua = Lua::new();
-        let typetest = api(&lua, &cwd, history_path).map_err(lua_error)?;
-        let typed_seconds = Arc::new(Mutex::new(0.0));
-        let typed = typed_seconds.clone();
-        typetest
-            .set(
+        let setup = || -> mlua::Result<(Table, Function, Arc<Mutex<f64>>)> {
+            let typetest = api(&lua, library_dir, history_path)?;
+            let typed_seconds = Arc::new(Mutex::new(0.0));
+            let typed = typed_seconds.clone();
+            typetest.set(
                 "typed_minutes",
-                lua.create_function(move |_, ()| Ok(*typed.lock().unwrap_or_else(|e| e.into_inner()) / 60.0))
-                    .map_err(lua_error)?,
-            )
-            .map_err(lua_error)?;
-        if let Some(command) = &entry.command {
-            typetest.set("command", command.as_str()).map_err(lua_error)?;
-        }
-        lua.load(PRELUDE)
-            .set_name("typetest prelude")
-            .call::<()>(typetest.clone())
-            .map_err(lua_error)?;
-        lua.globals().set("typetest", typetest).map_err(lua_error)?;
+                lua.create_function(move |_, ()| Ok(*typed.lock().unwrap_or_else(|e| e.into_inner()) / 60.0))?,
+            )?;
+            lua.globals().set("typetest", &typetest)?;
+            let package: Table = lua.globals().get("package")?;
+            let path: String = package.get("path")?;
+            let dir = library_dir.display();
+            package.set("path", format!("{dir}/?.lua;{dir}/?/init.lua;{path}"))?;
 
-        let id = entry.id();
-        let state_path = state_dir.join(format!("{}.json", file_name(&id)));
-        // State saved before ids existed is under the name; it moves to the id on next save.
+            let internal = lua.create_table()?;
+            internal.set("default_title", default_title.as_str())?;
+            internal.set("source", source_table(&lua, source, library_dir)?)?;
+            internal.set("generator_id", generator.id.as_str())?;
+            internal.set("generator_code", generator_code.as_str())?;
+            internal.set("generator_chunk", generator_chunk.as_str())?;
+            internal.set("generator_args", arguments_table(&lua, args)?)?;
+            let parameters = generator.parameters.clone();
+            let whose = format!("generator {:?}", generator.id);
+            internal.set(
+                "check_args",
+                lua.create_function(move |lua, args: Value| {
+                    let args: Arguments = lua.from_value(args)?;
+                    let checked =
+                        logic::check_arguments(&parameters, &args, &whose).map_err(mlua::Error::runtime)?;
+                    arguments_table(lua, &checked)
+                })?,
+            )?;
+            let counter = AtomicI64::new(0);
+            internal.set(
+                "suite_id",
+                lua.create_function(move |_, ()| {
+                    let ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    Ok(ms * 1000 + counter.fetch_add(1, Ordering::Relaxed) % 1000)
+                })?,
+            )?;
+            internal.set("drill_args", arguments_table(&lua, drill_args)?)?;
+            internal.set("drill_code", drill_code.as_str())?;
+            internal.set("drill_chunk", drill_chunk.as_str())?;
+            let drill: Function = lua.load(PRELUDE).set_name("=typetest prelude").call((typetest.clone(), internal))?;
+            Ok((typetest, drill, typed_seconds))
+        };
+        let (_, drill_function, typed_seconds) = setup().map_err(lua_error)?;
+
+        let state_key = match (&selection.profile, drill) {
+            (Some(profile), _) => profile.clone(),
+            (None, Some(drill)) => format!("{}-{}", drill.id, source.id),
+            (None, None) => format!("{}-{}", generator.id, source.id),
+        };
+        let state_path = state_dir.join(format!("{}.json", file_name(&state_key)));
         let saved = fs::read_to_string(&state_path)
-            .or_else(|_| fs::read_to_string(state_dir.join(format!("{}.json", file_name(&entry.name)))))
             .ok()
             .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
         if let Some(saved) = saved {
             let state = lua.to_value(&saved).map_err(lua_error)?;
             lua.set_named_registry_value(STATE_KEY, state).map_err(lua_error)?;
         }
+        let thread = lua.create_thread(drill_function).map_err(lua_error)?;
 
-        let function = lua
-            .load(source)
-            .set_name(format!("@{chunk_name}"))
-            .into_function()
-            .map_err(lua_error)?;
-        let thread = lua.create_thread(function).map_err(lua_error)?;
         Ok(Self {
             name,
-            id,
+            default_title,
+            origin: TestOrigin {
+                profile: selection.profile.clone(),
+                source: source.id.clone(),
+                generator: generator.id.clone(),
+                drill: drill.as_ref().map(|d| d.id.clone()),
+                suite: None,
+                suite_title: None,
+            },
+            source_language: source.language.clone(),
             timer: None,
             typed_seconds,
-            cwd,
+            cwd: library_dir.to_owned(),
             lua,
             thread,
             state_path,
+            finished_message: None,
         })
     }
 
+    /// The profile's name, or `source · generator · drill`.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Whether the timer ended the session (so frontends can say why it stopped).
+    /// The profile's id, as recorded in history.
+    pub fn profile(&self) -> Option<&str> {
+        self.origin.profile.as_deref()
+    }
+
+    /// The string the drill returned when it ended ("Bigrams done"), for frontends to show.
+    pub fn finished_message(&self) -> Option<&str> {
+        self.finished_message.as_deref()
+    }
+
+    /// Whether the timer ended the run (so frontends can say why it stopped).
     pub fn timer_reached(&self) -> bool {
         let typed = *self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner());
         self.timer.is_some_and(|minutes| typed >= minutes * 60.0)
     }
 
-    /// A time limit for this session: after the test in which this many minutes of typing
-    /// (first to last keystroke of each test) are reached, the profile ends, whatever the
-    /// script would do next. Scripts see it as `typetest.timer`.
-    pub fn set_timer(&mut self, minutes: Option<f64>) -> Result<(), ProfileError> {
+    /// A time limit for this run: after the test in which this many minutes of typing (first
+    /// to last keystroke of each test) are reached, the run ends, whatever the drill would do
+    /// next. Scripts see it as `typetest.timer`.
+    pub fn set_timer(&mut self, minutes: Option<f64>) -> Result<(), RunError> {
         self.timer = minutes;
-        let typetest: Table = self.lua.globals().get("typetest").map_err(|source| ProfileError::Lua {
-            name: self.name.clone(),
-            source,
-        })?;
-        typetest.set("timer", minutes).map_err(|source| ProfileError::Lua {
+        let set = || -> mlua::Result<()> {
+            let typetest: Table = self.lua.globals().get("typetest")?;
+            typetest.set("timer", minutes)
+        };
+        set().map_err(|source| RunError::Lua {
             name: self.name.clone(),
             source,
         })
     }
 
-    /// The short name, as recorded in history.
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// The directory commands and relative paths in the profile are relative to. Frontends
-    /// should make it the working directory, so Lua's own `io.open` and `require` agree.
+    /// The library directory: commands and relative paths in scripts start there. Frontends
+    /// should make it the working directory, so Lua's own `io.open` agrees.
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
 
-    /// Runs the script until it asks for the next test or finishes. Pass `None` to start and
-    /// the previous test's result afterwards. Once the timer's minutes are typed, it finishes
-    /// without resuming the script.
-    pub fn next(&mut self, base: &SettingsToml, result: Option<TestResult>) -> Result<Step, ProfileError> {
-        let lua_error = |source| ProfileError::Lua {
+    /// Runs the drill until it asks for the next test or finishes. Pass `None` to start and
+    /// the previous test's result afterwards. `base` is the run's settings (config, profile
+    /// options and command-line flags). Once the timer's minutes are typed, it finishes
+    /// without resuming the drill.
+    pub fn next(&mut self, base: &SettingsToml, result: Option<TestResult>) -> Result<Step, RunError> {
+        let lua_error = |source| RunError::Lua {
             name: self.name.clone(),
             source,
         };
@@ -476,26 +544,66 @@ impl Profile {
         self.save_state()?;
 
         match self.thread.status() {
-            ThreadStatus::Finished => Ok(Step::Finished),
+            ThreadStatus::Finished => {
+                if let Value::String(message) = value {
+                    self.finished_message = Some(message.to_string_lossy());
+                }
+                Ok(Step::Finished)
+            }
             _ => {
-                let spec: TestSpec = self.lua.from_value(value).map_err(|source| ProfileError::InvalidTest {
+                let spec: TestSpec = self.lua.from_value(value).map_err(|source| RunError::InvalidTest {
                     name: self.name.clone(),
                     source,
                 })?;
-                Ok(Step::Test(Box::new(spec.prepare(base))))
+                Ok(Step::Test(Box::new(self.prepare(spec, base))))
             }
         }
     }
 
-    fn save_state(&self) -> Result<(), ProfileError> {
+    /// Applies a test's overrides to `base` and fills in title, language and origin. The text
+    /// may start with a metadata header, as a command's output may; the spec's own fields win.
+    fn prepare(&self, spec: TestSpec, base: &SettingsToml) -> PreparedTest {
+        let mut settings = base.clone();
+        settings.apply(&spec.options);
+
+        let trimmed = spec.text.trim_end();
+        let (header, body) =
+            logic::split_header(trimmed, HeaderMode::Auto).unwrap_or((TestMetadata::default(), trimmed));
+        let mut title = spec.title.or(header.title).unwrap_or_else(|| self.default_title.clone());
+        if let Some(suite) = spec.suite.as_ref().filter(|suite| suite.count > 1) {
+            title = format!("{title} · {}/{}", suite.index, suite.count);
+        }
+        let metadata = TestMetadata {
+            title: Some(title),
+            language: spec.language.or(header.language).or_else(|| self.source_language.clone()),
+            source: Some(spec.source.or(header.source).unwrap_or_else(|| self.origin.source.clone())),
+        };
+        let text = if settings.text.standardize_typography {
+            logic::standardize_typography(body)
+        } else {
+            body.to_owned()
+        };
+        PreparedTest {
+            text,
+            metadata,
+            origin: TestOrigin {
+                suite: spec.suite.as_ref().map(|s| s.id),
+                suite_title: spec.suite.and_then(|s| s.title),
+                ..self.origin.clone()
+            },
+            settings,
+        }
+    }
+
+    fn save_state(&self) -> Result<(), RunError> {
         let Ok(Value::Table(state)) = self.lua.named_registry_value::<Value>(STATE_KEY) else {
             return Ok(());
         };
-        let json: serde_json::Value = self.lua.from_value(Value::Table(state)).map_err(|source| ProfileError::Lua {
+        let json: serde_json::Value = self.lua.from_value(Value::Table(state)).map_err(|source| RunError::Lua {
             name: self.name.clone(),
             source,
         })?;
-        let save_error = |source| ProfileError::SaveState {
+        let save_error = |source| RunError::SaveState {
             name: self.name.clone(),
             path: self.state_path.clone(),
             source,
@@ -508,7 +616,49 @@ impl Profile {
     }
 }
 
-/// Where profile states are kept: `<data dir>/typetest/profiles/<name>.json`.
+/// The `source` table scripts get; `list` is read from the file on first use.
+fn source_table(lua: &Lua, source: &logic::SourceSection, library_dir: &Path) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    let path = logic::expand_home(library_dir, &source.file);
+    table.set("id", source.id.as_str())?;
+    table.set("name", source.name())?;
+    table.set("language", source.language.as_deref())?;
+    table.set("category", source.category.as_str())?;
+    table.set("file", path.display().to_string())?;
+    let meta = lua.create_table()?;
+    meta.set(
+        "__index",
+        lua.create_function(move |lua, (table, key): (Table, Value)| {
+            let is_list = matches!(&key, Value::String(key) if key.as_bytes().as_ref() == b"list");
+            if !is_list {
+                return Ok(Value::Nil);
+            }
+            let text = fs::read_to_string(&path)
+                .map_err(|e| mlua::Error::runtime(format!("failed to read source {}: {e}", path.display())))?;
+            let list = lua.create_sequence_from(text.lines().map(str::trim).filter(|line| !line.is_empty()))?;
+            table.raw_set("list", &list)?;
+            Ok(Value::Table(list))
+        })?,
+    )?;
+    table.set_metatable(Some(meta))?;
+    Ok(table)
+}
+
+fn arguments_table(lua: &Lua, args: &Arguments) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    for (name, value) in args {
+        let value = match value {
+            logic::ParameterValue::Boolean(b) => Value::Boolean(*b),
+            logic::ParameterValue::Integer(i) => Value::Integer(*i),
+            logic::ParameterValue::Number(n) => Value::Number(*n),
+            logic::ParameterValue::Text(s) => Value::String(lua.create_string(s)?),
+        };
+        table.set(name.as_str(), value)?;
+    }
+    Ok(table)
+}
+
+/// Where run states are kept: `<data dir>/typetest/profiles/<profile id>.json`.
 pub fn state_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -520,16 +670,6 @@ fn file_name(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect()
-}
-
-/// `~/x` from the home directory, a relative path from `base`.
-fn resolve(base: &Path, path: &Path) -> PathBuf {
-    if let Ok(rest) = path.strip_prefix("~") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
-        }
-    }
-    base.join(path)
 }
 
 /// The `typetest` table's Rust functions; `run` and `status` come from [`PRELUDE`].
@@ -562,7 +702,7 @@ fn api(lua: &Lua, cwd: &Path, history_path: &Path) -> mlua::Result<Table> {
     typetest.set(
         "read_lines",
         lua.create_function(move |_, path: String| {
-            let path = resolve(&dir, Path::new(&path));
+            let path = logic::expand_home(&dir, Path::new(&path));
             let text = fs::read_to_string(&path)
                 .map_err(|e| mlua::Error::runtime(format!("failed to read {}: {e}", path.display())))?;
             Ok(logic::word_lines(&text).into_iter().map(str::to_owned).collect::<Vec<_>>())
@@ -679,15 +819,17 @@ fn query(lua: &Lua, connection: &rusqlite::Connection, sql: &str, params: &[Valu
     Ok(result)
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use logic::{CorrectionMode, Difficulty, StopOnError};
 
     struct Dir(PathBuf);
 
     impl Dir {
         fn new(label: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("typetest-profiles-{}-{label}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("typetest-runs-{}-{label}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -695,6 +837,9 @@ mod tests {
 
         fn write(&self, name: &str, contents: &str) -> PathBuf {
             let path = self.0.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
             fs::write(&path, contents).unwrap();
             path
         }
@@ -706,106 +851,242 @@ mod tests {
         }
     }
 
-    fn script_entry(script: &str) -> ProfileSection {
-        ProfileSection {
-            name: "test profile".into(),
-            script: Some(script.into()),
+    const LIBRARY: &str = r#"
+[[sources]]
+id = "words"
+name = "Words"
+language = "en"
+category = "words"
+file = "words.txt"
+
+[[sources]]
+id = "ngrams"
+name = "Bigrams"
+category = "ngrams"
+file = "ngrams.txt"
+
+[[generators]]
+id = "chunks"
+name = "Chunks"
+accepts = ["ngrams"]
+produces = "chunks"
+script = "chunks.lua"
+[generators.parameters]
+c = { type = "integer", default = 2, min = 1 }
+r = { type = "integer", default = 1, min = 1 }
+
+[[drills]]
+id = "ladder"
+name = "Ladder"
+accepts = ["chunks"]
+drives = ["c"]
+script = "ladder.lua"
+[drills.parameters]
+top = { type = "integer", default = 3 }
+
+[[drills]]
+id = "script"
+name = "Script"
+script = "script.lua"
+"#;
+
+    fn setup(label: &str) -> (Dir, SettingsToml) {
+        let dir = Dir::new(label);
+        dir.write("words.txt", "alpha\n beta \n\ngamma\n");
+        dir.write("ngrams.txt", "th\nhe\nin\ner\n");
+        // One round: every bigram once, in chunks of `c`, each repeated `r` times.
+        dir.write(
+            "chunks.lua",
+            r#"
+            local tests = {}
+            for i = 1, #source.list, args.c do
+              local chunk = {}
+              for j = i, math.min(i + args.c - 1, #source.list) do chunk[#chunk + 1] = source.list[j] end
+              local text = table.concat(chunk, " ")
+              tests[#tests + 1] = (text .. " "):rep(args.r):sub(1, -2)
+            end
+            return { title = ("c%d r%d"):format(args.c, args.r), tests = tests }
+            "#,
+        );
+        // Raises c after each passed round, up to `top`.
+        dir.write(
+            "ladder.lua",
+            r#"
+            local state = typetest.state()
+            state.c = state.c or 1
+            while state.c <= args.top do
+              local passed = true
+              for _, test in ipairs(generator({ c = state.c }).tests) do
+                test.requirements = { min_wpm = 40 }
+                if not typetest.run(test).met_requirements then passed = false break end
+              end
+              if passed then state.c = state.c + 1 end
+            end
+            return "top reached"
+            "#,
+        );
+        let settings: SettingsToml = toml::from_str(LIBRARY).unwrap();
+        settings.check_library().unwrap();
+        (dir, settings)
+    }
+
+    fn select(source: &str, generator: &str, drill: Option<&str>) -> Selection {
+        Selection {
+            source: source.into(),
+            generator: generator.into(),
+            drill: drill.map(Into::into),
             ..Default::default()
         }
     }
 
-    fn load(dir: &Dir, entry: &ProfileSection) -> Profile {
-        Profile::from_entry(entry, &dir.0, &dir.0.join("history.sqlite3"), &dir.0.join("state")).unwrap()
+    fn start(dir: &Dir, settings: &SettingsToml, selection: &Selection) -> Run {
+        Run::with_state_dir(settings, selection, &dir.0, &dir.0.join("history.sqlite3"), &dir.0.join("state"))
+            .unwrap()
     }
 
-    fn expect_test(step: Result<Step, ProfileError>) -> PreparedTest {
+    fn expect_test(step: Result<Step, RunError>) -> PreparedTest {
         match step.unwrap() {
             Step::Test(test) => *test,
             Step::Finished => panic!("expected a test"),
         }
     }
 
-    fn done(wpm: f64) -> TestResult {
+    fn result(met: bool, duration: f64) -> TestResult {
         TestResult {
             outcome: Outcome::Done,
-            wpm,
+            wpm: 50.0,
             accuracy: 100.0,
             consistency: 80.0,
-            duration: 5.0,
-            met_requirements: true,
+            duration,
+            met_requirements: met,
         }
     }
 
     #[test]
-    fn script_runs_tests_and_sees_results() {
-        let dir = Dir::new("run");
+    fn random_runs_without_a_drill_and_repeats_until_met() {
+        let (dir, settings) = setup("random");
+        let mut selection = select("words", "random", None);
+        selection.args.insert("count".into(), logic::ParameterValue::Integer(2));
+        let mut run = start(&dir, &settings, &selection);
+        let base = SettingsToml::default();
+
+        let first = expect_test(run.next(&base, None));
+        let words: Vec<&str> = first.text.split(' ').collect();
+        assert_eq!(words.len(), 2);
+        assert!(words.iter().all(|w| ["alpha", "beta", "gamma"].contains(w)), "{words:?}");
+        assert_eq!(first.metadata.title.as_deref(), Some("Words · Random"));
+        assert_eq!(first.metadata.language.as_deref(), Some("en"));
+        assert_eq!(first.metadata.source.as_deref(), Some("words"));
+        assert_eq!(first.origin.generator, "random");
+        assert!(first.origin.suite.is_some());
+
+        let again = expect_test(run.next(&base, Some(result(false, 1.0))));
+        assert_eq!(again.text, first.text);
+        assert_eq!(again.metadata.title.as_deref(), Some("Words · Random · attempt 2"));
+        assert_eq!(again.origin.suite, first.origin.suite);
+
+        let next = expect_test(run.next(&base, Some(result(true, 1.0))));
+        assert_ne!(next.origin.suite, first.origin.suite);
+    }
+
+    #[test]
+    fn verbatim_joins_the_whole_source() {
+        let (dir, settings) = setup("verbatim");
+        let mut run = start(&dir, &settings, &select("words", "verbatim", None));
+        assert_eq!(expect_test(run.next(&SettingsToml::default(), None)).text, "alpha beta gamma");
+    }
+
+    #[test]
+    fn suites_run_top_to_bottom_with_their_position() {
+        let (dir, settings) = setup("suite");
+        let mut selection = select("ngrams", "chunks", None);
+        selection.args.insert("r".into(), logic::ParameterValue::Integer(2));
+        let mut run = start(&dir, &settings, &selection);
+        let base = SettingsToml::default();
+        let first = expect_test(run.next(&base, None));
+        assert_eq!(first.text, "th he th he");
+        assert_eq!(first.metadata.title.as_deref(), Some("c2 r2 · 1/2"));
+        assert_eq!(first.origin.suite_title.as_deref(), Some("c2 r2"));
+        assert_eq!(first.metadata.language, None);
+        let second = expect_test(run.next(&base, Some(result(true, 1.0))));
+        assert_eq!(second.text, "in er in er");
+        assert_eq!(second.metadata.title.as_deref(), Some("c2 r2 · 2/2"));
+        // The next suite starts over.
+        assert_eq!(expect_test(run.next(&base, Some(result(true, 1.0)))).text, "th he th he");
+    }
+
+    #[test]
+    fn drill_drives_the_generator_and_keeps_its_state() {
+        let (dir, settings) = setup("ladder");
+        let selection = Selection {
+            profile: Some("ladder".into()),
+            ..select("ngrams", "chunks", Some("ladder"))
+        };
+        let base = SettingsToml::default();
+        let mut run = start(&dir, &settings, &selection);
+        let test = expect_test(run.next(&base, None));
+        assert_eq!(test.text, "th");
+        assert_eq!(test.metadata.title.as_deref(), Some("c1 r1 · 1/4"));
+        assert_eq!(test.settings.requirements().min_wpm, 40.0);
+        assert_eq!(test.origin.drill.as_deref(), Some("ladder"));
+        // A miss starts the round over; four passes finish it.
+        assert_eq!(expect_test(run.next(&base, Some(result(false, 1.0)))).text, "th");
+        for _ in 0..3 {
+            expect_test(run.next(&base, Some(result(true, 1.0))));
+        }
+        let round_two = expect_test(run.next(&base, Some(result(true, 1.0))));
+        assert_eq!(round_two.text, "th he");
+        drop(run);
+
+        // The state comes back: the next run starts at c = 2 and ends after c = 3 (`top`).
+        let mut run = start(&dir, &settings, &selection);
+        assert_eq!(expect_test(run.next(&base, None)).text, "th he");
+        expect_test(run.next(&base, Some(result(true, 1.0))));
+        let c3 = expect_test(run.next(&base, Some(result(true, 1.0))));
+        assert_eq!(c3.text, "th he in");
+        expect_test(run.next(&base, Some(result(true, 1.0))));
+        assert!(matches!(run.next(&base, Some(result(true, 1.0))), Ok(Step::Finished)));
+        assert_eq!(run.finished_message(), Some("top reached"));
+    }
+
+    #[test]
+    fn drill_runs_with_options_and_can_change_the_source() {
+        let (dir, settings) = setup("script");
         dir.write(
-            "p.lua",
+            "script.lua",
             r#"
             local r = typetest.run{ text = "first", title = "one" }
             typetest.status("wpm was " .. math.floor(r.wpm))
             typetest.run{ text = "second", rules = { difficulty = "expert", stop_on_error = "word", correction = "word" }, pace_caret = 50 }
+            local suite = generator(nil, { list = { "x", "y" } })
+            typetest.run(suite.tests[1])
+            typetest.run{ text = args.n == nil and source.name or "?" }
             "#,
         );
         let base = SettingsToml::default();
-        let mut profile = load(&dir, &script_entry("p.lua"));
+        let mut run = start(&dir, &settings, &select("words", "verbatim", Some("script")));
+        let first = expect_test(run.next(&base, None));
+        assert_eq!((first.text.as_str(), first.metadata.title.as_deref()), ("first", Some("one")));
 
-        let first = expect_test(profile.next(&base, None));
-        assert_eq!(first.text, "first");
-        assert_eq!(first.metadata.title.as_deref(), Some("one"));
-
-        let second = expect_test(profile.next(&base, Some(done(63.7))));
-        assert_eq!(second.text, "second");
-        assert_eq!(second.metadata.title.as_deref(), Some("wpm was 63"));
+        let second = expect_test(run.next(&base, Some(result(true, 1.0))));
+        assert_eq!(second.metadata.title.as_deref(), Some("wpm was 50"));
         assert_eq!(second.settings.input_rules().difficulty, Difficulty::Expert);
         assert_eq!(second.settings.input_rules().stop_on_error, StopOnError::Word);
         assert_eq!(second.settings.input_rules().correction, CorrectionMode::Word);
         assert_eq!(second.settings.pace_wpm(), Some(50.0));
 
-        assert!(matches!(profile.next(&base, Some(done(70.0))), Ok(Step::Finished)));
-    }
-
-    fn result_with(met: bool, duration: f64) -> TestResult {
-        TestResult {
-            met_requirements: met,
-            duration,
-            ..done(50.0)
-        }
+        let changed = expect_test(run.next(&base, Some(result(true, 1.0))));
+        assert_eq!(changed.text, "x y");
+        assert_eq!(changed.metadata.language.as_deref(), Some("en"));
+        assert_eq!(expect_test(run.next(&base, Some(result(true, 1.0)))).text, "Words");
+        assert!(matches!(run.next(&base, Some(result(true, 1.0))), Ok(Step::Finished)));
     }
 
     #[test]
-    fn retry_repeats_a_test_until_it_meets_its_requirements() {
-        let dir = Dir::new("retry");
+    fn timer_ends_the_run_after_the_test_that_reaches_it() {
+        let (dir, settings) = setup("timer");
         dir.write(
-            "p.lua",
-            r#"
-            local r = typetest.run{ text = "same", title = "t", requirements = { min_wpm = 80 }, retry = true }
-            typetest.run{ text = "attempts " .. r.attempts }
-            local capped = typetest.run{ text = "capped", retry = 2 }
-            typetest.run{ text = "capped after " .. capped.attempts }
-            "#,
-        );
-        let base = SettingsToml::default();
-        let mut profile = load(&dir, &script_entry("p.lua"));
-        let first = expect_test(profile.next(&base, None));
-        assert_eq!((first.text.as_str(), first.metadata.title.as_deref()), ("same", Some("t")));
-        assert_eq!(first.settings.requirements().min_wpm, 80.0);
-        let again = expect_test(profile.next(&base, Some(result_with(false, 1.0))));
-        assert_eq!((again.text.as_str(), again.metadata.title.as_deref()), ("same", Some("t · attempt 2")));
-        let third = expect_test(profile.next(&base, Some(result_with(false, 1.0))));
-        assert_eq!(third.metadata.title.as_deref(), Some("t · attempt 3"));
-        assert_eq!(expect_test(profile.next(&base, Some(result_with(true, 1.0)))).text, "attempts 3");
-
-        assert_eq!(expect_test(profile.next(&base, Some(done(1.0)))).text, "capped");
-        expect_test(profile.next(&base, Some(result_with(false, 1.0))));
-        assert_eq!(expect_test(profile.next(&base, Some(result_with(false, 1.0)))).text, "capped after 2");
-    }
-
-    #[test]
-    fn timer_ends_the_session_after_the_test_that_reaches_it() {
-        let dir = Dir::new("timer");
-        dir.write(
-            "p.lua",
+            "script.lua",
             r#"
             while true do
               typetest.run{ text = ("%.1f of %s"):format(typetest.typed_minutes(), tostring(typetest.timer)) }
@@ -813,95 +1094,42 @@ mod tests {
             "#,
         );
         let base = SettingsToml::default();
-        let mut profile = load(&dir, &script_entry("p.lua"));
-        profile.set_timer(Some(2.0)).unwrap();
-        assert_eq!(expect_test(profile.next(&base, None)).text, "0.0 of 2.0");
-        assert_eq!(expect_test(profile.next(&base, Some(result_with(true, 90.0)))).text, "1.5 of 2.0");
-        assert!(!profile.timer_reached());
-        assert!(matches!(profile.next(&base, Some(result_with(true, 40.0))), Ok(Step::Finished)));
-        assert!(profile.timer_reached());
+        let selection = select("words", "random", Some("script"));
+        let mut run = start(&dir, &settings, &selection);
+        run.set_timer(Some(2.0)).unwrap();
+        assert_eq!(expect_test(run.next(&base, None)).text, "0.0 of 2.0");
+        assert_eq!(expect_test(run.next(&base, Some(result(true, 90.0)))).text, "1.5 of 2.0");
+        assert!(!run.timer_reached());
+        assert!(matches!(run.next(&base, Some(result(true, 40.0))), Ok(Step::Finished)));
+        assert!(run.timer_reached());
 
-        // Without a timer the same script runs on.
-        let mut endless = load(&dir, &script_entry("p.lua"));
+        let mut endless = start(&dir, &settings, &selection);
         assert_eq!(expect_test(endless.next(&base, None)).text, "0.0 of nil");
-        assert!(matches!(endless.next(&base, Some(result_with(true, 600.0))), Ok(Step::Test(_))));
+        assert!(matches!(endless.next(&base, Some(result(true, 600.0))), Ok(Step::Test(_))));
     }
 
     #[test]
-    fn command_profile_repeats_its_output() {
-        let dir = Dir::new("command");
-        let entry = ProfileSection {
-            name: "cmd".into(),
-            command: Some("printf 'title: from header\\n\\nhello world\\n'".into()),
-            ..Default::default()
-        };
-        let base = SettingsToml::default();
-        let mut profile = load(&dir, &entry);
-        for result in [None, Some(done(50.0))] {
-            let test = expect_test(profile.next(&base, result));
-            assert_eq!(test.text, "hello world");
-            assert_eq!(test.metadata.title.as_deref(), Some("from header"));
-        }
-    }
-
-    #[test]
-    fn helpers_read_files_and_run_commands_in_the_profile_dir() {
-        let dir = Dir::new("helpers");
-        dir.write("words.txt", "alpha\nbeta\n\ngamma\n");
+    fn helpers_read_files_and_run_commands_in_the_library_dir() {
+        let (dir, settings) = setup("helpers");
+        dir.write("plain.txt", "alpha\nbeta\n\ngamma\n");
         dir.write(
-            "p.lua",
+            "script.lua",
             r#"
-            local words = typetest.read_lines("words.txt")
-            local here = typetest.exec("cat words.txt | wc -l | tr -d ' '")
+            local words = typetest.read_lines("plain.txt")
+            local here = typetest.exec("cat plain.txt | wc -l | tr -d ' '")
             typetest.run{ text = #words .. " " .. here .. " " .. typetest.random(words, 2) }
             "#,
         );
-        let mut profile = load(&dir, &script_entry("p.lua"));
-        let test = expect_test(profile.next(&SettingsToml::default(), None));
+        let mut run = start(&dir, &settings, &select("words", "random", Some("script")));
+        let test = expect_test(run.next(&SettingsToml::default(), None));
         let parts: Vec<&str> = test.text.split(' ').collect();
         assert_eq!(&parts[..2], ["3", "4"]);
         assert_eq!(parts.len(), 4);
     }
 
     #[test]
-    fn state_survives_between_sessions() {
-        let dir = Dir::new("state");
-        dir.write(
-            "p.lua",
-            r#"
-            local state = typetest.state()
-            state.batch = (state.batch or 0) + 1
-            typetest.run{ text = "batch " .. state.batch }
-            "#,
-        );
-        let base = SettingsToml::default();
-        for expected in ["batch 1", "batch 2"] {
-            let mut profile = load(&dir, &script_entry("p.lua"));
-            assert_eq!(expect_test(profile.next(&base, None)).text, expected);
-        }
-    }
-
-    #[test]
-    fn query_reads_the_history_database() {
-        let dir = Dir::new("query");
-        let db = rusqlite::Connection::open(dir.0.join("history.sqlite3")).unwrap();
-        db.execute_batch("CREATE TABLE sessions (wpm REAL, title TEXT); INSERT INTO sessions VALUES (60.5, 'a'), (70.0, NULL);")
-            .unwrap();
-        drop(db);
-        dir.write(
-            "p.lua",
-            r#"
-            local rows = typetest.query("SELECT COUNT(*), MAX(wpm) FROM sessions WHERE wpm > ?", 50)
-            typetest.run{ text = rows[1][1] .. " " .. rows[1][2] }
-            "#,
-        );
-        let mut profile = load(&dir, &script_entry("p.lua"));
-        assert_eq!(expect_test(profile.next(&SettingsToml::default(), None)).text, "2 70.0");
-    }
-
-    #[test]
-    fn history_helpers_and_weighted_random() {
-        let dir = Dir::new("history");
+    fn query_and_history_helpers() {
+        let (dir, settings) = setup("history");
         let db = rusqlite::Connection::open(dir.0.join("history.sqlite3")).unwrap();
         db.execute_batch(
             "CREATE TABLE sessions (
@@ -911,77 +1139,58 @@ mod tests {
                 source TEXT, difficulty TEXT, expected_text TEXT
             );
             INSERT INTO sessions VALUES
-                (1, 4102444800000, 120000, 61, 0.97, 80, 'done', 1, 1, 'tui', 'p', NULL, NULL, NULL, 'normal', 'x');",
+                (1, 4102444800000, 120000, 61, 0.97, 80, 'done', 1, 1, 'tui', 'p', NULL, NULL, 'words', 'normal', 'x');",
         )
         .unwrap();
         drop(db);
         dir.write(
-            "p.lua",
+            "script.lua",
             r#"
             local h = typetest.history
-            local today = h.summary{ since = h.day_start(4), completed = true }
+            local today = h.summary{ since = h.day_start(4), completed = true, source = "words" }
+            local none = h.summary{ generator = "random" }
             local last = h.sessions{ limit = 1 }[1]
+            local rows = typetest.query("SELECT COUNT(*) FROM sessions WHERE wpm > ?", 50)
             local picks = typetest.weighted_random({ "a", "b" }, { 0, 1 }, 3)
             assert(h.path == typetest.history_path())
-            assert(#typetest.shuffle({ 1, 2, 3 }) == 3)
-            typetest.run{ text = today.tests .. " " .. today.minutes .. " " .. last.wpm .. " "
-                .. last.profile .. " " .. table.concat(picks) }
+            typetest.run{ text = today.tests .. " " .. none.tests .. " " .. last.wpm .. " "
+                .. rows[1][1] .. " " .. table.concat(picks) }
             "#,
         );
-        let mut profile = load(&dir, &script_entry("p.lua"));
-        // The session is in 2100, so it counts as today.
-        assert_eq!(expect_test(profile.next(&SettingsToml::default(), None)).text, "1 2.0 61.0 p bbb");
+        let mut run = start(&dir, &settings, &select("words", "random", Some("script")));
+        assert_eq!(expect_test(run.next(&SettingsToml::default(), None)).text, "1 0 61.0 1 bbb");
     }
 
     #[test]
-    fn load_by_id_or_name_and_keep_old_state() {
-        let dir = Dir::new("ids");
-        dir.write("p.lua", "local s = typetest.state(); s.n = (s.n or 0) + 1; typetest.run{ text = 'n' .. s.n }");
-        let settings: SettingsToml = toml::from_str(&format!(
-            "[[profiles]]\nname = \"Bigram ladder\"\nid = \"bigrams\"\nscript = \"{}\"",
-            dir.0.join("p.lua").display()
-        ))
-        .unwrap();
-        let state = dir.0.join("state");
-        fs::create_dir_all(&state).unwrap();
-        // Saved under the name by an earlier version.
-        fs::write(state.join("Bigram_ladder.json"), r#"{"n": 4}"#).unwrap();
-
-        let entry = &settings.profiles[0];
-        let mut profile = Profile::from_entry(entry, &dir.0, &dir.0, &state).unwrap();
-        assert_eq!((profile.id(), profile.name()), ("bigrams", "Bigram ladder"));
-        assert_eq!(expect_test(profile.next(&settings, None)).text, "n5");
-        assert!(state.join("bigrams.json").exists());
-
-        let error = Profile::load(&settings, "nope", &dir.0, &dir.0).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            "no profile \"nope\" in the config\n\nProfiles (--profile ID):\n  bigrams  Bigram ladder"
-        );
-        let none = Profile::load(&SettingsToml::default(), "x", &dir.0, &dir.0).err().unwrap();
-        assert!(none.to_string().ends_with("There are no [[profiles]] in the config."));
-    }
-
-    #[test]
-    fn errors_name_the_profile_and_the_problem() {
-        let dir = Dir::new("errors");
-        dir.write("bad.lua", "typetest.run{ text = 'x', speed = 3 }");
-        dir.write("fail.lua", "typetest.exec('exit 3')");
+    fn errors_name_the_run_and_the_problem() {
+        let (dir, settings) = setup("errors");
         let base = SettingsToml::default();
+        let run_script = |code: &str| {
+            dir.write("script.lua", code);
+            start(&dir, &settings, &select("words", "random", Some("script"))).next(&base, None)
+        };
 
-        let error = load(&dir, &script_entry("bad.lua")).next(&base, None).err().unwrap();
-        assert!(matches!(error, ProfileError::InvalidTest { .. }), "{error}");
+        let error = run_script("typetest.run{ text = 'x', speed = 3 }").err().unwrap();
+        assert!(matches!(error, RunError::InvalidTest { .. }), "{error}");
         assert!(error.to_string().contains("speed"), "{error}");
 
-        let error = load(&dir, &script_entry("fail.lua")).next(&base, None).err().unwrap();
+        let error = run_script("typetest.exec('exit 3')").err().unwrap();
         assert!(error.to_string().contains("exit 3"), "{error}");
 
-        let neither = ProfileSection {
-            name: "empty".into(),
-            ..Default::default()
-        };
-        let error = Profile::from_entry(&neither, &dir.0, &dir.0, &dir.0).err().unwrap();
-        assert!(matches!(error, ProfileError::InvalidEntry { what: "neither", .. }));
+        let error = run_script("generator({ count = 0 })").err().unwrap();
+        assert!(error.to_string().contains("parameter \"count\": 0 is outside 1..=1000"), "{error}");
+
+        dir.write("chunks.lua", "return { tests = {} }");
+        let error = start(&dir, &settings, &select("ngrams", "chunks", None)).next(&base, None).err().unwrap();
+        assert!(error.to_string().contains("generator chunks must return a text or a suite"), "{error}");
+
+        let error = Run::with_state_dir(&settings, &select("words", "chunks", None), &dir.0, &dir.0, &dir.0)
+            .err()
+            .unwrap();
+        assert!(matches!(error, RunError::Library(LibraryError::SourceNotAccepted { .. })), "{error}");
+
+        let error = find_profile(&settings, "nope").err().unwrap();
+        assert_eq!(error.to_string(), "no profile \"nope\" in the config\n\nThere are no profiles in the config.");
     }
 
     #[test]
