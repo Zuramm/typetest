@@ -5,6 +5,7 @@ import SwiftUI
 struct TypetestApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = TypingModel(arguments: LaunchArguments.parse(CommandLine.arguments))
+    @State private var config = ConfigStore()
 
     var body: some Scene {
         Window("Typetest", id: "main") {
@@ -16,6 +17,10 @@ struct TypetestApp: App {
                 Button("Restart Test") { model.restart() }
                     .keyboardShortcut("r")
             }
+        }
+
+        Settings {
+            SettingsView(store: config)
         }
     }
 }

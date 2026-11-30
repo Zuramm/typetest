@@ -7,8 +7,13 @@ use logic::{generator, HeaderMode, InputKind, Keystroke, TypingSession};
 
 uniffi::setup_scaffolding!();
 
+mod config;
 mod profile;
 
+pub use config::{
+    delete_config_entry, library_file, move_config_profile, read_config, save_config_entry, save_general_settings,
+    ConfigEntry,
+};
 pub use profile::{
     load_library, DrillInfo, GeneratorInfo, Library, Param, ParamKind, ParamValue, ProfileInfo, ProfileRun, ProfileStep,
     ProfileTest, RunOutcome, RunSelection, SourceInfo,

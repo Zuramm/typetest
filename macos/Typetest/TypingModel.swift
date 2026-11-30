@@ -102,7 +102,7 @@ final class TypingModel {
 
     /// Reads the library again, so edits to `config.toml` show up on the start screen. Keeps
     /// what is picked while it still exists.
-    private func refreshLibrary() {
+    func refreshLibrary() {
         do {
             library = try Typetest.loadLibrary()
         } catch {
@@ -404,7 +404,13 @@ final class TypingModel {
             }
         }
         observers = [
-            on(NSApplication.didBecomeActiveNotification) { $0.updateKeyboard() },
+            on(NSApplication.didBecomeActiveNotification) { model in
+                model.updateKeyboard()
+                if model.screen == .picker && model.arguments == nil { model.refreshLibrary() }
+            },
+            on(.configChanged) { model in
+                if model.screen == .picker && model.arguments == nil { model.refreshLibrary() }
+            },
             on(NSApplication.didResignActiveNotification) { $0.keyboard?.deactivate() },
             on(NSApplication.willTerminateNotification) { model in
                 model.keyboard?.deactivate()

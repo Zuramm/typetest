@@ -16,6 +16,8 @@
 		A1000000000000000000B007 /* typetest_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F007 /* typetest_ffi.swift */; };
 		A1000000000000000000B008 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F00B /* AppIcon.icon */; };
 		A1000000000000000000B009 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F00C /* Assets.xcassets */; };
+		A1000000000000000000B00A /* ConfigModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F00D /* ConfigModel.swift */; };
+		A1000000000000000000B00B /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F00E /* SettingsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -32,6 +34,8 @@
 		A1000000000000000000F00A /* build-rust.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-rust.sh"; sourceTree = "<group>"; };
 		A1000000000000000000F00B /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		A1000000000000000000F00C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A1000000000000000000F00D /* ConfigModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigModel.swift; sourceTree = "<group>"; };
+		A1000000000000000000F00E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -64,6 +68,8 @@
 				A1000000000000000000F004 /* ResultsView.swift */,
 				A1000000000000000000F005 /* TypingView.swift */,
 				A1000000000000000000F006 /* TypingNSView.swift */,
+				A1000000000000000000F00D /* ConfigModel.swift */,
+				A1000000000000000000F00E /* SettingsView.swift */,
 				A1000000000000000000F009 /* Bridging-Header.h */,
 				A1000000000000000000F00B /* AppIcon.icon */,
 				A1000000000000000000F00C /* Assets.xcassets */,
@@ -190,6 +196,8 @@
 				A1000000000000000000B005 /* TypingView.swift in Sources */,
 				A1000000000000000000B006 /* TypingNSView.swift in Sources */,
 				A1000000000000000000B007 /* typetest_ffi.swift in Sources */,
+				A1000000000000000000B00A /* ConfigModel.swift in Sources */,
+				A1000000000000000000B00B /* SettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

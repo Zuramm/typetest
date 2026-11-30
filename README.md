@@ -58,6 +58,12 @@ You can also open `macos/Typetest.xcodeproj` in Xcode and press Run. The scheme 
 `sample/test.txt` as its argument. The build phase runs `macos/scripts/build-rust.sh`, which builds
 the Rust library and generates the Swift bindings into `macos/Generated`.
 
+Settings (⌘,) edit `config.toml`: the test settings, and profiles, sources, generators and
+drills. Changes are saved right away (entries with Save), keeping the file's comments and
+formatting, and a change that would make the config invalid is refused. In a profile, a ticked
+option is saved in the profile; unticked, the test setting applies. Ids are set when an entry is
+created. Edits made in an editor show up when you come back to the app.
+
 In the app, ⌫ deletes a letter and ⌥⌫ or Ctrl-W deletes a word. In a run, ⏎ goes on to the
 next test and Esc stops it; for a single test, ⌘R restarts and Esc quits. Runs use the whole
 `config.toml` plus the profile's options, and their tests are recorded in history (with
