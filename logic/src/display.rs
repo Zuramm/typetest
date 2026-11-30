@@ -61,23 +61,43 @@ fn letter_display(test: &str, inputs: &[Input]) -> DisplayParts {
     let (positions, corrections, typed, _) = correct_input_naive(test, inputs);
     let cursor_grapheme = grapheme_count(&typed);
     let remainder = slice_from_grapheme(test, cursor_grapheme);
-    let text = format!("{typed}{remainder}");
+    let expected_text = crate::text::normalize(test);
+    let expected = crate::text::graphemes(&expected_text);
 
+    let mut text = String::new();
     let mut segments: Vec<(InputKind, Range<usize>)> = Vec::new();
-    let mut byte_offset = 0;
+    let mut push = |kind: InputKind, grapheme: &str, text: &mut String| {
+        let start = text.len();
+        text.push_str(grapheme);
+        match segments.last_mut() {
+            Some((last, range)) if *last == kind => range.end = text.len(),
+            _ => segments.push((kind, start..text.len())),
+        }
+    };
+    let mut index = 0;
     for (kind, segment) in output_text(&positions, &corrections, &typed) {
-        let len = segment.len();
-        segments.push((kind, byte_offset..byte_offset + len));
-        byte_offset += len;
+        for grapheme in crate::text::graphemes(segment) {
+            // A space typed for a letter would hide that letter; show the letter as wrong.
+            let shown = match expected.get(index) {
+                Some(letter)
+                    if kind == InputKind::Incorrect
+                        && crate::text::is_whitespace_grapheme(grapheme)
+                        && !crate::text::is_whitespace_grapheme(letter) =>
+                {
+                    *letter
+                }
+                _ => grapheme,
+            };
+            push(kind, shown, &mut text);
+            index += 1;
+        }
     }
-
     if !remainder.is_empty() {
-        let start = typed.len();
-        segments.push((InputKind::Missed, start..start + remainder.len()));
+        push(InputKind::Missed, remainder, &mut text);
     }
 
     DisplayParts {
-        expected_index: (0..=grapheme_count(&crate::text::normalize(test))).collect(),
+        expected_index: (0..=expected.len()).collect(),
         text,
         cursor_grapheme,
         segments,
@@ -150,6 +170,17 @@ mod tests {
         // The space after "cd" (test grapheme 5) is shown after the extra x.
         assert_eq!(parts.shown_index(5), 6);
         assert_eq!(parts.shown_index(8), 9);
+    }
+
+    #[test]
+    fn a_wrong_space_shows_the_letter_it_hides() {
+        let parts = build_display("the", &inputs!["t "], CorrectionMode::Letter);
+        assert_eq!(parts.text, "the");
+        assert_eq!(
+            segment_texts(&parts),
+            vec![(InputKind::Correct, "t"), (InputKind::Incorrect, "h"), (InputKind::Missed, "e")]
+        );
+        assert_eq!(parts.cursor_grapheme, 2);
     }
 
     #[test]
