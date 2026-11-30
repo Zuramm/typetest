@@ -23,7 +23,7 @@ pub use correction::{correct_input_naive, correct_input_words, output_text, type
 pub use display::{build_display, DisplayParts};
 pub use input::{DeleteWord, DeleteWordMode, Input, InputKind};
 pub use input_policy::{
-    Difficulty, InputRules, KeyAction, TypingState, map_backspace, map_delete_word, map_key,
+    Difficulty, InputRules, KeyAction, StopOnError, TypingState, map_backspace, map_delete_word, map_key,
 };
 pub use language::{choose_layout, KeyboardLayout, LanguageTag, LayoutChoice};
 pub use metadata::{split_header, HeaderError, HeaderMode, TestMetadata};

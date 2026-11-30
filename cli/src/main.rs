@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use console::{Style, Term};
 use history::{default_history_path, HistoryStore, SessionContext, SessionOptions};
 use logic::{
-    default_config_path, generator, output_text, DeleteWordMode, Difficulty, HeaderError,
+    default_config_path, generator, StopOnError, output_text, DeleteWordMode, Difficulty, HeaderError,
     InputCliOverrides, InputKind, Keystroke, RequirementCliOverrides, RequirementError, SettingsError,
     SettingsLookup, SettingsToml, HeaderMode, Step, TestMetadata, TestOutcome, TestRequirements,
     TypingSession, WordListError,
@@ -255,6 +255,10 @@ struct Args {
     #[arg(long)]
     delete_word_stop_at_punctuation: bool,
 
+    /// Stop on error: letter (a wrong letter isn't entered) or word (the next word waits until the current one is right), or off.
+    #[arg(long, value_name = "MODE", value_parser = parse_stop_on_error)]
+    stop_on_error: Option<StopOnError>,
+
     /// Replace typographic symbols with plain ones (e.g. “ and ” become ", — becomes -).
     #[arg(long)]
     standardize_typography: bool,
@@ -283,6 +287,10 @@ struct Args {
 fn parse_difficulty(s: &str) -> Result<Difficulty, String> {
     Difficulty::parse(s)
         .ok_or_else(|| format!("unknown difficulty {s:?} (use normal, expert, or master)"))
+}
+
+fn parse_stop_on_error(s: &str) -> Result<StopOnError, String> {
+    StopOnError::parse(s).ok_or_else(|| format!("unknown stop-on-error mode {s:?} (use letter, word, or off)"))
 }
 
 fn parse_delete_word_mode(s: &str) -> Result<DeleteWordMode, String> {
@@ -327,6 +335,7 @@ fn run() -> Result<(), CliError> {
         delete_word_on_backspace: cli.delete_word_on_backspace,
         delete_word_mode: cli.delete_word_mode,
         delete_word_stop_at_punctuation: cli.delete_word_stop_at_punctuation,
+        stop_on_error: cli.stop_on_error,
     });
     settings.merge_text(cli.standardize_typography);
     let requirements = settings.requirements();
