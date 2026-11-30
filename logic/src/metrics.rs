@@ -428,3 +428,19 @@ mod tests {
         }
     }
 }
+
+/// Seconds as `m:ss`, for the timer: 75 is `1:15`, 3600 is `60:00`.
+pub fn clock(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[test]
+    fn clock_shows_minutes_and_seconds() {
+        assert_eq!(super::clock(0.0), "0:00");
+        assert_eq!(super::clock(75.9), "1:15");
+        assert_eq!(super::clock(3600.0), "60:00");
+    }
+}

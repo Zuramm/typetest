@@ -19,7 +19,7 @@ use logic::{
 mod app;
 mod error;
 
-use app::model::Model;
+use app::model::{Model, Timer};
 use error::TuiError;
 
 fn read_input_file(path: &PathBuf) -> Result<String, TuiError> {
@@ -494,7 +494,7 @@ fn run() -> Result<(), TuiError> {
         hit_reference: settings.hit_reference(),
     };
     let requirements = settings.requirements();
-    let ran = run_test(&test, &metadata, &requirements, options, history.as_mut(), Origin::default())?;
+    let ran = run_test(&test, &metadata, &requirements, options, history.as_mut(), Origin::default(), None)?;
     match ran.outcome {
         TestOutcome::Done => Ok(ran.check?),
         TestOutcome::Error => Ok(()),
@@ -557,6 +557,10 @@ fn run_library(
                 suite: origin.suite,
                 suite_title: origin.suite_title.as_deref(),
             },
+            run.timer().map(|limit_minutes| Timer {
+                typed_before: run.typed_seconds(),
+                limit_minutes,
+            }),
         )?;
         let outcome = match ran.outcome {
             TestOutcome::Done => profiles::Outcome::Done,
@@ -583,6 +587,7 @@ fn run_test(
     options: SessionOptions,
     history: Option<&mut HistoryStore>,
     origin: Origin,
+    timer: Option<Timer>,
 ) -> Result<Ran, TuiError> {
     let started_at = SystemTime::now();
     let mut model = Model::new(
@@ -591,7 +596,8 @@ fn run_test(
         metadata.title.clone(),
         options.pace_wpm,
         options.hit_reference,
-    );
+    )
+    .with_timer(timer);
     // Switched for the test only: restored before results print, also on cancel or panic.
     let layout = metadata.language.as_deref().and_then(keyboard::switch_for_language);
     let result = panic::catch_unwind(AssertUnwindSafe(|| app::run(&mut model)));

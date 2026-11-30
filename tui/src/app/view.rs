@@ -16,17 +16,26 @@ const MAX_TEXT_WIDTH: u16 = 80;
 pub fn view(frame: &mut Frame, model: &Model, now: Instant) {
     let mut area = frame.area();
 
-    if let Some(title) = model.title() {
+    let timer = model.timer_text();
+    if model.title().is_some() || timer.is_some() {
         let [title_area, _, rest] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
         ])
         .areas(area);
-        let title = Paragraph::new(title)
-            .style(Style::default().add_modifier(Modifier::BOLD))
-            .alignment(Alignment::Center);
-        frame.render_widget(title, title_area);
+        if let Some(title) = model.title() {
+            let title = Paragraph::new(title)
+                .style(Style::default().add_modifier(Modifier::BOLD))
+                .alignment(Alignment::Center);
+            frame.render_widget(title, title_area);
+        }
+        if let Some(timer) = timer {
+            let timer = Paragraph::new(format!("{timer} "))
+                .style(Style::default().add_modifier(Modifier::DIM))
+                .alignment(Alignment::Right);
+            frame.render_widget(timer, title_area);
+        }
         area = rest;
     }
 
@@ -121,6 +130,21 @@ mod tests {
         assert_eq!(rows[0], "  batch 3  ");
         assert_eq!(rows[1].trim(), "");
         assert!(rows[2..].iter().any(|row| row.trim() == "abc"));
+    }
+
+    #[test]
+    fn timer_shows_typed_time_against_the_limit() {
+        use super::super::model::Timer;
+
+        let mut model = Model::new("abc", Default::default(), Some("t".into()), None, None).with_timer(Some(Timer {
+            typed_before: 130.0,
+            limit_minutes: 15.0,
+        }));
+        // A single keystroke adds no time yet (first to last keystroke).
+        model.session_mut().key(logic::Keystroke::Char('a'));
+        let rows = render(&model, 40, 5);
+        assert!(rows[0].ends_with("2:10 / 15:00 "), "{:?}", rows[0]);
+        assert_eq!(rows[0].trim_start().chars().next(), Some('t'));
     }
 
     #[test]
