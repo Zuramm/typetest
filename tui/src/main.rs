@@ -120,6 +120,10 @@ struct Args {
     #[arg(long, value_name = "ID", conflicts_with = "file")]
     profile: Option<String>,
 
+    /// End the profile after this many minutes of typing in this session (after the test that reaches them).
+    #[arg(long, value_name = "MINUTES", requires = "profile", value_parser = parse_minutes)]
+    timer: Option<f64>,
+
     /// Load settings from this TOML file.
     #[arg(
         long,
@@ -238,6 +242,13 @@ fn parse_delete_word_mode(s: &str) -> Result<DeleteWordMode, String> {
     DeleteWordMode::parse(s).ok_or_else(|| format!("unknown delete-word mode {s:?} (use text or expected)"))
 }
 
+fn parse_minutes(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(minutes) if minutes > 0.0 && minutes.is_finite() => Ok(minutes),
+        _ => Err(format!("invalid number of minutes {s:?}")),
+    }
+}
+
 fn parse_hit_error_bar(s: &str) -> Result<HitErrorBar, String> {
     HitErrorBar::parse(s).ok_or_else(|| format!("unknown hit error bar mode {s:?} (use on, core, or off)"))
 }
@@ -334,7 +345,7 @@ fn run() -> Result<(), TuiError> {
     if let Some(name) = cli.profile.as_deref() {
         let config_path = cli.config.clone().unwrap_or_else(default_config_path);
         let config_dir = config_path.parent().unwrap_or(Path::new("."));
-        return run_profile(&settings, name, config_dir, &history_path, history.as_mut());
+        return run_profile(&settings, name, cli.timer, config_dir, &history_path, history.as_mut());
     }
 
     let mut rng = rand::rng();
@@ -395,11 +406,13 @@ fn run() -> Result<(), TuiError> {
 fn run_profile(
     settings: &SettingsToml,
     name: &str,
+    timer: Option<f64>,
     config_dir: &Path,
     history_path: &Path,
     mut history: Option<&mut HistoryStore>,
 ) -> Result<(), TuiError> {
     let mut profile = profiles::Profile::load(settings, name, config_dir, history_path)?;
+    profile.set_timer(timer)?;
     // So the script's own relative paths (io.open, require) agree with exec and read_lines.
     std::env::set_current_dir(profile.cwd()).map_err(|source| TuiError::ReadFile {
         path: profile.cwd().to_owned(),
@@ -409,7 +422,12 @@ fn run_profile(
     let mut result = None;
     loop {
         let test = match profile.next(settings, result.take())? {
-            profiles::Step::Finished => return Ok(()),
+            profiles::Step::Finished => {
+                if let (true, Some(minutes)) = (profile.timer_reached(), timer) {
+                    eprintln!("{} minutes typed, the timer ended \"{}\".", minutes, profile.name());
+                }
+                return Ok(());
+            }
             profiles::Step::Test(test) => test,
         };
         let options = SessionOptions {

@@ -89,9 +89,6 @@ pub struct ProfileSection {
     /// Working directory for the profile; defaults to the script's directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
-    /// Typing time after which a run of the profile ends (after the test that reaches it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub minutes: Option<f64>,
 }
 
 impl ProfileSection {
