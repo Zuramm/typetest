@@ -141,6 +141,24 @@ pub fn hit_edge_labels(reference: HitReference) -> HitEdgeLabels {
     HitEdgeLabels { early, late }
 }
 
+/// Where the hit error bar's zones end and how wide its track is, as shares of the reference
+/// interval, see [`logic::TRACK_SHARE`].
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct HitShares {
+    pub perfect: f64,
+    pub acceptable: f64,
+    pub track: f64,
+}
+
+#[uniffi::export]
+pub fn hit_shares() -> HitShares {
+    HitShares {
+        perfect: logic::PERFECT_SHARE,
+        acceptable: logic::ACCEPTABLE_SHARE,
+        track: logic::TRACK_SHARE,
+    }
+}
+
 /// What the app takes from `config.toml` (the same file the CLI and TUI read).
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct AppSettings {
