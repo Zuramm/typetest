@@ -65,8 +65,8 @@ struct ProfilePicker: View {
                     .multilineTextAlignment(.center)
             } else {
                 VStack(spacing: 8) {
-                    ForEach(Array(model.profiles.enumerated()), id: \.offset) { index, name in
-                        let button = Button(name) { model.startProfile(name) }
+                    ForEach(Array(model.profiles.enumerated()), id: \.element.id) { index, profile in
+                        let button = Button(profile.name) { model.startProfile(profile) }
                             .frame(minWidth: 240)
                         if index < 9 {
                             button.keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)

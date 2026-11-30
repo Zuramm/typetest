@@ -25,7 +25,7 @@ final class TypingModel {
     private(set) var screen = Screen.picker
     private(set) var error: String?
     /// Profiles in `config.toml`, for the start screen.
-    private(set) var profiles: [String] = []
+    private(set) var profiles: [ProfileInfo] = []
     /// Shown on the start screen, e.g. that a profile finished or failed.
     private(set) var notice: String?
     /// The running profile's name; `nil` for a test from a file.
@@ -94,14 +94,14 @@ final class TypingModel {
         }
     }
 
-    func startProfile(_ name: String) {
+    func startProfile(_ profile: ProfileInfo) {
         do {
-            run = try ProfileRun(name: name)
+            run = try ProfileRun(id: profile.id)
         } catch {
             notice = Self.message(for: error)
             return
         }
-        profileName = name
+        profileName = profile.name
         notice = nil
         advance(nil)
     }

@@ -19,10 +19,24 @@ fn load_config() -> Result<SettingsToml, FfiError> {
     })
 }
 
-/// Names of the profiles in `config.toml`, in order.
+/// A `[[profiles]]` entry for the start screen: shown by `name`, started by `id`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProfileInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// The profiles in `config.toml`, in order.
 #[uniffi::export]
-pub fn list_profiles() -> Result<Vec<String>, FfiError> {
-    Ok(load_config()?.profiles.into_iter().map(|profile| profile.name).collect())
+pub fn list_profiles() -> Result<Vec<ProfileInfo>, FfiError> {
+    Ok(load_config()?
+        .profiles
+        .iter()
+        .map(|profile| ProfileInfo {
+            id: profile.id(),
+            name: profile.name.clone(),
+        })
+        .collect())
 }
 
 /// How the app's last test of a profile ended.
@@ -68,21 +82,23 @@ struct Inner {
 /// so call it off the main thread.
 #[derive(uniffi::Object)]
 pub struct ProfileRun {
+    id: String,
     name: String,
     inner: Mutex<Inner>,
 }
 
 #[uniffi::export]
 impl ProfileRun {
-    /// Loads the profile `name` from `config.toml` and makes its directory the working
-    /// directory, so the script's own relative paths agree with `exec` and `read_lines`.
+    /// Loads the profile with the id `id` from `config.toml` and makes its directory the
+    /// working directory, so the script's own relative paths agree with `exec` and
+    /// `read_lines`.
     #[uniffi::constructor]
-    pub fn new(name: String) -> Result<Self, FfiError> {
+    pub fn new(id: String) -> Result<Self, FfiError> {
         let settings = load_config()?;
         let config_path = logic::default_config_path();
         let config_dir = config_path.parent().unwrap_or(Path::new("."));
         let history_path = history::default_history_path();
-        let profile = profiles::Profile::load(&settings, &name, config_dir, &history_path).map_err(profile_error)?;
+        let profile = profiles::Profile::load(&settings, &id, config_dir, &history_path).map_err(profile_error)?;
         std::env::set_current_dir(profile.cwd()).map_err(|e| FfiError::Profile {
             message: format!("failed to enter {}: {e}", profile.cwd().display()),
         })?;
@@ -92,7 +108,8 @@ impl ProfileRun {
             None
         };
         Ok(Self {
-            name,
+            id: profile.id().to_owned(),
+            name: profile.name().to_owned(),
             inner: Mutex::new(Inner {
                 profile,
                 settings,
@@ -103,6 +120,7 @@ impl ProfileRun {
         })
     }
 
+    /// The display name.
     pub fn name(&self) -> String {
         self.name.clone()
     }
@@ -112,7 +130,7 @@ impl ProfileRun {
     pub fn stop(&self, outcome: Option<RunOutcome>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(current) = inner.current.take() {
-            record(inner.history.as_mut(), &self.name, &current, outcome.unwrap_or(RunOutcome::Canceled));
+            record(inner.history.as_mut(), &self.id, &current, outcome.unwrap_or(RunOutcome::Canceled));
         }
         inner.finished = true;
     }
@@ -126,7 +144,7 @@ impl ProfileRun {
         let mut result = None;
         if let Some(current) = inner.current.take() {
             let outcome = outcome.unwrap_or(RunOutcome::Canceled);
-            record(inner.history.as_mut(), &self.name, &current, outcome);
+            record(inner.history.as_mut(), &self.id, &current, outcome);
             let requirements = current.test.settings.requirements();
             let runner_outcome = match outcome {
                 RunOutcome::Done => profiles::Outcome::Done,
@@ -181,7 +199,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Records a test like the TUI does: only when something was typed.
+/// Records a test like the TUI does: only when something was typed. `profile` is the id.
 fn record(history: Option<&mut HistoryStore>, profile: &str, current: &Current, outcome: RunOutcome) {
     let Some(store) = history else { return };
     let session = current.session.lock();
