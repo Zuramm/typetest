@@ -458,6 +458,9 @@ struct OverrideRow<Control: View>: View {
             LabeledContent {
                 control()
                     .labelsHidden()
+                    // Inside LabeledContent the automatic style is a checkbox; settings are
+                    // switches, the checkbox at the left only says whether it is saved.
+                    .toggleStyle(.switch)
                     .opacity(isSet ? 1 : 0.45)
             } label: {
                 Text(title)
