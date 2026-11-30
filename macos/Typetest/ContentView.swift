@@ -79,7 +79,21 @@ struct StartScreen: View {
         .background(profileShortcuts)
     }
 
+    /// The grouped form's measured height can come out a few points short of its content,
+    /// which left a tiny scroll range. So the form doesn't scroll while it fits, and only a
+    /// window too short for it gets the scrolling one.
     private var form: some View {
+        ViewThatFits(in: .vertical) {
+            fields
+                .scrollDisabled(true)
+                .scrollIndicators(.never)
+                .fixedSize(horizontal: false, vertical: true)
+            fields
+        }
+        .frame(maxWidth: 460)
+    }
+
+    private var fields: some View {
         Form {
             Section {
                 Picker("Profile", selection: Binding(
@@ -141,12 +155,6 @@ struct StartScreen: View {
             }
         }
         .formStyle(.grouped)
-        // Sized to its content, so it never needs to scroll; the grouped style's measured
-        // height can come out a few points short, which left a tiny scroll range.
-        .scrollDisabled(true)
-        .scrollIndicators(.never)
-        .frame(maxWidth: 460)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func sourceLabel(_ source: SourceInfo) -> String {
