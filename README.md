@@ -66,10 +66,9 @@ typetest-tui --profile 30-minutes
 characters than letters and digits turned into `-` (the full name works too). The app shows
 the names. History records the id, and the profile's saved state is kept under it.
 
-With `minutes = 30` in its entry, a profile ends after the test in which 30 minutes of typing
-(first to last keystroke of each test) are reached in that run. Pressing Esc ends it any time. Relative paths are relative to the config file's directory, and
-commands run in `cwd` (by default the script's directory). A command's output may start with a
-metadata header (`title:`, `language:`).
+`--timer 15` ends a session of a profile after the test in which 15 minutes of typing (first
+to last keystroke of each test) are reached, whatever the script would do next, e.g.
+`typetest-tui --profile words --timer 15`. Pressing Esc ends it any time.
 
 ```lua
 -- thirty-minutes.lua: random words until 30 minutes are typed today (days start at 4:00).
@@ -90,7 +89,7 @@ The `typetest` table in scripts:
 | Function | |
 |---|---|
 | `run{text, title, language, source, rules, requirements, pace_caret, hit_error_bar, standardize_typography, retry}` | Runs a test and returns `{outcome = "done" \| "failed", wpm, accuracy, consistency, duration, met_requirements, attempts}` (percent, seconds). Fields left out come from `config.toml`; `rules` and `requirements` take the keys of `[input]` and `[requirements]`. `retry = true` repeats the same test until it meets its requirements, `retry = 3` at most three times. |
-| `typed_minutes()`, `minutes_limit` | Typing time of this run so far, and the profile's `minutes` (nil without one). |
+| `typed_minutes()`, `timer` | Typing time of this session so far, and its `--timer` in minutes (nil without one). |
 | `status(text)` | Title of the following tests that set none. |
 | `exec(command)` | Runs a shell command in the profile's directory and returns its output. A failing command is an error. |
 | `read_lines(path)` | The file's non-empty lines. |

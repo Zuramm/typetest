@@ -14,9 +14,9 @@
 //!   `config.toml`; `rules` and `requirements` take the keys of `[input]` and `[requirements]`.
 //!   With `retry = true` the same test repeats until it meets its requirements (`retry = 3`:
 //!   at most three attempts); the result then also has `attempts`.
-//! - `typed_minutes()` is the typing time of this run so far, and `minutes_limit` the
-//!   profile's `minutes` from the config (nil without one): the profile ends after the test
-//!   that reaches it.
+//! - `typed_minutes()` is the typing time of this session so far, and `timer` the session's
+//!   time limit in minutes (nil without one, see [`Profile::set_timer`]): the profile ends after
+//!   the test that reaches it, whatever the script would do next.
 //! - `status(text)` sets the title of the following tests that don't set their own.
 //! - `exec(command)` runs a shell command in the profile's directory and returns its output;
 //!   a failing command is an error.
@@ -302,8 +302,8 @@ const STATE_KEY: &str = "typetest_state";
 pub struct Profile {
     name: String,
     id: String,
-    /// `minutes` from the config: the profile ends once this much is typed in this run.
-    minutes_limit: Option<f64>,
+    /// The session's timer in minutes: the profile ends once this much is typed.
+    timer: Option<f64>,
     /// Typing time of this run so far, in seconds (first to last keystroke of each test).
     typed_seconds: Arc<Mutex<f64>>,
     cwd: PathBuf,
@@ -372,7 +372,6 @@ impl Profile {
                     .map_err(lua_error)?,
             )
             .map_err(lua_error)?;
-        typetest.set("minutes_limit", entry.minutes).map_err(lua_error)?;
         if let Some(command) = &entry.command {
             typetest.set("command", command.as_str()).map_err(lua_error)?;
         }
@@ -403,7 +402,7 @@ impl Profile {
         Ok(Self {
             name,
             id,
-            minutes_limit: entry.minutes,
+            timer: None,
             typed_seconds,
             cwd,
             lua,
@@ -414,6 +413,27 @@ impl Profile {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether the timer ended the session (so frontends can say why it stopped).
+    pub fn timer_reached(&self) -> bool {
+        let typed = *self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner());
+        self.timer.is_some_and(|minutes| typed >= minutes * 60.0)
+    }
+
+    /// A time limit for this session: after the test in which this many minutes of typing
+    /// (first to last keystroke of each test) are reached, the profile ends, whatever the
+    /// script would do next. Scripts see it as `typetest.timer`.
+    pub fn set_timer(&mut self, minutes: Option<f64>) -> Result<(), ProfileError> {
+        self.timer = minutes;
+        let typetest: Table = self.lua.globals().get("typetest").map_err(|source| ProfileError::Lua {
+            name: self.name.clone(),
+            source,
+        })?;
+        typetest.set("timer", minutes).map_err(|source| ProfileError::Lua {
+            name: self.name.clone(),
+            source,
+        })
     }
 
     /// The short name, as recorded in history.
@@ -428,8 +448,8 @@ impl Profile {
     }
 
     /// Runs the script until it asks for the next test or finishes. Pass `None` to start and
-    /// the previous test's result afterwards. Once the profile's `minutes` are typed, it
-    /// finishes without resuming the script.
+    /// the previous test's result afterwards. Once the timer's minutes are typed, it finishes
+    /// without resuming the script.
     pub fn next(&mut self, base: &SettingsToml, result: Option<TestResult>) -> Result<Step, ProfileError> {
         let lua_error = |source| ProfileError::Lua {
             name: self.name.clone(),
@@ -438,7 +458,7 @@ impl Profile {
         if let Some(result) = &result {
             let mut typed = self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner());
             *typed += result.duration;
-            if self.minutes_limit.is_some_and(|minutes| *typed >= minutes * 60.0) {
+            if self.timer.is_some_and(|minutes| *typed >= minutes * 60.0) {
                 return Ok(Step::Finished);
             }
         }
@@ -782,25 +802,29 @@ mod tests {
     }
 
     #[test]
-    fn minutes_end_the_profile_after_the_test_that_reaches_them() {
-        let dir = Dir::new("minutes");
+    fn timer_ends_the_session_after_the_test_that_reaches_it() {
+        let dir = Dir::new("timer");
         dir.write(
             "p.lua",
             r#"
             while true do
-              typetest.run{ text = ("%.1f of %d"):format(typetest.typed_minutes(), typetest.minutes_limit) }
+              typetest.run{ text = ("%.1f of %s"):format(typetest.typed_minutes(), tostring(typetest.timer)) }
             end
             "#,
         );
-        let entry = ProfileSection {
-            minutes: Some(2.0),
-            ..script_entry("p.lua")
-        };
         let base = SettingsToml::default();
-        let mut profile = load(&dir, &entry);
-        assert_eq!(expect_test(profile.next(&base, None)).text, "0.0 of 2");
-        assert_eq!(expect_test(profile.next(&base, Some(result_with(true, 90.0)))).text, "1.5 of 2");
+        let mut profile = load(&dir, &script_entry("p.lua"));
+        profile.set_timer(Some(2.0)).unwrap();
+        assert_eq!(expect_test(profile.next(&base, None)).text, "0.0 of 2.0");
+        assert_eq!(expect_test(profile.next(&base, Some(result_with(true, 90.0)))).text, "1.5 of 2.0");
+        assert!(!profile.timer_reached());
         assert!(matches!(profile.next(&base, Some(result_with(true, 40.0))), Ok(Step::Finished)));
+        assert!(profile.timer_reached());
+
+        // Without a timer the same script runs on.
+        let mut endless = load(&dir, &script_entry("p.lua"));
+        assert_eq!(expect_test(endless.next(&base, None)).text, "0.0 of nil");
+        assert!(matches!(endless.next(&base, Some(result_with(true, 600.0))), Ok(Step::Test(_))));
     }
 
     #[test]
