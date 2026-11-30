@@ -80,6 +80,11 @@ impl TypingSession {
             }
             (KeyAction::DeleteWord, Keystroke::Backspace) => self.runner.delete_word(delete_word),
             (KeyAction::DeleteWord, Keystroke::DeleteWord) => return Step::Unchanged,
+            (KeyAction::Reject, Keystroke::Char(c)) => {
+                self.runner.character(c);
+                self.runner.delete_letter();
+            }
+            (KeyAction::Reject, _) => return Step::Unchanged,
             (KeyAction::Accept, Keystroke::Char(c)) => self.runner.character(c),
             (KeyAction::Accept, Keystroke::Backspace) => self.runner.delete_letter(),
             (KeyAction::Accept, Keystroke::DeleteWord) => self.runner.delete_word(delete_word),
@@ -109,7 +114,7 @@ impl TypingSession {
 mod tests {
     use super::*;
     use crate::input::{DeleteWord, DeleteWordMode, Input};
-    use crate::input_policy::Difficulty;
+    use crate::input_policy::{Difficulty, StopOnError};
     use crate::inputs;
 
     fn session(expected: &str, rules: InputRules) -> TypingSession {
@@ -185,6 +190,71 @@ mod tests {
         let mut s = session("ab cd", rules);
         type_str(&mut s, "ab cx");
         assert_eq!(s.key(Keystroke::Char(' ')), Step::Failed);
+    }
+
+    fn typed(session: &TypingSession) -> String {
+        session.runner().correction().2
+    }
+
+    fn stop_on(stop_on_error: StopOnError) -> InputRules {
+        InputRules {
+            stop_on_error,
+            ..InputRules::default()
+        }
+    }
+
+    #[test]
+    fn stop_on_letter_only_lets_the_right_letter_in() {
+        let mut s = session("ab cd", stop_on(StopOnError::Letter));
+        type_str(&mut s, "a");
+        assert_eq!(s.key(Keystroke::Char('x')), Step::Changed);
+        assert_eq!(typed(&s), "a");
+        // A space where a letter is expected is wrong too.
+        s.key(Keystroke::Char(' '));
+        assert_eq!(typed(&s), "a");
+        assert_eq!(type_str(&mut s, "b cd"), Step::Done);
+        // The rejected keys are in the history, each taken back right away.
+        assert_eq!(
+            s.runner().inputs(),
+            inputs!["ax", delete_letter, " ", delete_letter, "b cd"].as_slice()
+        );
+    }
+
+    #[test]
+    fn stop_on_letter_rejects_extra_letters() {
+        let mut s = session("ab cd", stop_on(StopOnError::Letter));
+        type_str(&mut s, "abx");
+        assert_eq!(typed(&s), "ab");
+    }
+
+    #[test]
+    fn stop_on_word_needs_a_right_word_before_the_next() {
+        let mut s = session("ab cd", stop_on(StopOnError::Word));
+        type_str(&mut s, "ax");
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Unchanged);
+        s.key(Keystroke::Backspace);
+        assert_eq!(type_str(&mut s, "b "), Step::Changed);
+        assert_eq!(typed(&s), "ab ");
+    }
+
+    #[test]
+    fn stop_on_word_keeps_a_wrong_last_word_from_ending_the_test() {
+        let mut s = session("ab cd", stop_on(StopOnError::Word));
+        type_str(&mut s, "ab cx");
+        assert_eq!(s.key(Keystroke::Char(' ')), Step::Unchanged);
+        s.key(Keystroke::Backspace);
+        assert_eq!(s.key(Keystroke::Char('d')), Step::Done);
+    }
+
+    #[test]
+    fn difficulty_wins_over_stop_on_error() {
+        let rules = InputRules {
+            difficulty: Difficulty::Master,
+            stop_on_error: StopOnError::Letter,
+            ..InputRules::default()
+        };
+        let mut s = session("ab", rules);
+        assert_eq!(s.key(Keystroke::Char('x')), Step::Failed);
     }
 
     #[test]

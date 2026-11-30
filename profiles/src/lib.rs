@@ -31,7 +31,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use logic::{
-    DeleteWordMode, Difficulty, HeaderMode, HitErrorBar, PaceCaret, ProfileSection, SettingsToml,
+    DeleteWordMode, Difficulty, HeaderMode, HitErrorBar, PaceCaret, ProfileSection, SettingsToml, StopOnError,
     TestMetadata, TestRequirements, TestRunner,
 };
 use mlua::serde::SerializeOptions;
@@ -144,6 +144,7 @@ pub struct RulesSpec {
     pub delete_word_on_backspace: Option<bool>,
     pub delete_word_mode: Option<DeleteWordMode>,
     pub delete_word_stop_at_punctuation: Option<bool>,
+    pub stop_on_error: Option<StopOnError>,
 }
 
 /// The keys of `[requirements]`, each optional.
@@ -195,6 +196,7 @@ impl TestSpec {
             input.delete_word_stop_at_punctuation = rules
                 .delete_word_stop_at_punctuation
                 .unwrap_or(input.delete_word_stop_at_punctuation);
+            input.stop_on_error = rules.stop_on_error.unwrap_or(input.stop_on_error);
         }
         if let Some(requirements) = self.requirements {
             let section = &mut settings.requirements;
@@ -664,7 +666,7 @@ mod tests {
             r#"
             local r = typetest.run{ text = "first", title = "one" }
             typetest.status("wpm was " .. math.floor(r.wpm))
-            typetest.run{ text = "second", rules = { difficulty = "expert" }, pace_caret = 50 }
+            typetest.run{ text = "second", rules = { difficulty = "expert", stop_on_error = "word" }, pace_caret = 50 }
             "#,
         );
         let base = SettingsToml::default();
@@ -678,6 +680,7 @@ mod tests {
         assert_eq!(second.text, "second");
         assert_eq!(second.metadata.title.as_deref(), Some("wpm was 63"));
         assert_eq!(second.settings.input_rules().difficulty, Difficulty::Expert);
+        assert_eq!(second.settings.input_rules().stop_on_error, StopOnError::Word);
         assert_eq!(second.settings.pace_wpm(), Some(50.0));
 
         assert!(matches!(profile.next(&base, Some(done(70.0))), Ok(Step::Finished)));

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use logic::{
-    DeleteWordMode, Difficulty, HeaderMode, HitReference, Input, InputKind, InputRules, TestMetrics, TestOutcome,
+    DeleteWordMode, Difficulty, HeaderMode, HitReference, StopOnError, Input, InputKind, InputRules, TestMetrics, TestOutcome,
     TestRequirements, TestRunner,
 };
 use rusqlite::{params, Connection, Transaction};
@@ -113,7 +113,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -373,6 +373,12 @@ fn migrate_add_profile(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE sessions ADD COLUMN profile TEXT;")
 }
 
+/// Version 10: adds the stop-on-error rule (`stop_on_error`: off / letter / word). NULL for
+/// pre-v10 sessions, which had none (the same as off).
+fn migrate_add_stop_on_error(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE sessions ADD COLUMN stop_on_error TEXT;")
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -397,6 +403,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             6 => migrate_add_pace_wpm(&tx),
             7 => migrate_add_hit_error_bar(&tx),
             8 => migrate_add_profile(&tx),
+            9 => migrate_add_stop_on_error(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -502,10 +509,10 @@ impl HistoryStore {
                 delete_word_on_mistake, delete_word_on_backspace,
                 delete_word_mode, delete_word_stop_at_punctuation,
                 standardize_typography, header_mode, random_words, title, pace_wpm,
-                hit_error_bar, profile
+                hit_error_bar, profile, stop_on_error
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30
             )",
             params![
                 data.started_at_ms as i64,
@@ -537,6 +544,7 @@ impl HistoryStore {
                 data.options.pace_wpm,
                 data.options.hit_reference.map(hit_reference_str),
                 data.profile,
+                stop_on_error_str(data.options.rules.stop_on_error),
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -663,6 +671,14 @@ fn header_mode_str(mode: HeaderMode) -> &'static str {
         HeaderMode::Never => "never",
         HeaderMode::Auto => "auto",
         HeaderMode::Always => "always",
+    }
+}
+
+fn stop_on_error_str(stop: StopOnError) -> &'static str {
+    match stop {
+        StopOnError::Off => "off",
+        StopOnError::Letter => "letter",
+        StopOnError::Word => "word",
     }
 }
 
@@ -1041,6 +1057,7 @@ mod tests {
                     mode: DeleteWordMode::Expected,
                     stop_at_punctuation: true,
                 },
+                stop_on_error: StopOnError::Word,
             },
             standardize_typography: true,
             header: HeaderMode::Never,
@@ -1058,6 +1075,11 @@ mod tests {
             .unwrap();
         assert_eq!(pace_wpm, Some(55.0));
         assert_eq!(hit_error_bar.as_deref(), Some("cadence"));
+        let stop: Option<String> = store
+            .conn
+            .query_row("SELECT stop_on_error FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stop.as_deref(), Some("word"));
 
         assert_eq!(
             session_options(&store),

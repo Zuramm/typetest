@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::input::{DeleteWord, DeleteWordMode};
-use crate::input_policy::{Difficulty, InputRules};
+use crate::input_policy::{Difficulty, InputRules, StopOnError};
 use crate::pace::PaceCaret;
 use crate::timing::{HitErrorBar, HitReference};
 use crate::runner::TestRequirements;
@@ -22,6 +22,9 @@ pub struct InputSection {
     pub delete_word_mode: DeleteWordMode,
     #[serde(default)]
     pub delete_word_stop_at_punctuation: bool,
+    /// `"letter"`: a wrong letter isn't entered; `"word"`: the next word waits for a right one.
+    #[serde(default)]
+    pub stop_on_error: StopOnError,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -143,6 +146,7 @@ pub struct InputCliOverrides {
     pub delete_word_on_backspace: bool,
     pub delete_word_mode: Option<DeleteWordMode>,
     pub delete_word_stop_at_punctuation: bool,
+    pub stop_on_error: Option<StopOnError>,
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -256,6 +260,9 @@ impl SettingsToml {
         if cli.delete_word_stop_at_punctuation {
             self.input.delete_word_stop_at_punctuation = true;
         }
+        if let Some(stop_on_error) = cli.stop_on_error {
+            self.input.stop_on_error = stop_on_error;
+        }
     }
 
     pub fn merge_text(&mut self, standardize_typography: bool) {
@@ -292,6 +299,7 @@ impl SettingsToml {
                 mode: self.input.delete_word_mode,
                 stop_at_punctuation: self.input.delete_word_stop_at_punctuation,
             },
+            stop_on_error: self.input.stop_on_error,
         }
     }
 
@@ -411,6 +419,18 @@ cwd = "~/typing"
         assert_eq!(settings.profiles[0].script.as_deref(), Some(Path::new("~/typing/thirty.lua")));
         assert_eq!(settings.profiles[1].command.as_deref(), Some("./gen.sh de 40"));
         assert!(toml::from_str::<SettingsToml>("[[profiles]]\nname = \"x\"\nscirpt = \"a\"").is_err());
+    }
+
+    #[test]
+    fn stop_on_error_from_file_and_flag() {
+        let mut settings: SettingsToml = toml::from_str("[input]\nstop_on_error = \"word\"").unwrap();
+        assert_eq!(settings.input_rules().stop_on_error, StopOnError::Word);
+        settings.merge_input(&InputCliOverrides {
+            stop_on_error: Some(StopOnError::Letter),
+            ..Default::default()
+        });
+        assert_eq!(settings.input_rules().stop_on_error, StopOnError::Letter);
+        assert!(toml::from_str::<SettingsToml>("[input]\nstop_on_error = \"yes\"").is_err());
     }
 
     #[test]

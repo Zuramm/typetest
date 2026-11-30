@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::correction::{current_word_has_errors, current_word_is_empty, keystroke_kind};
+use crate::correction::{correct_input_naive, current_word_has_errors, current_word_is_empty, keystroke_kind};
 use crate::input::{DeleteWord, Input};
 use crate::text::is_whitespace_char;
 
@@ -10,6 +10,30 @@ pub struct InputRules {
     pub delete_word_on_mistake: bool,
     pub delete_word_on_backspace: bool,
     pub delete_word: DeleteWord,
+    pub stop_on_error: StopOnError,
+}
+
+/// Monkeytype's "stop on error": what a mistake keeps you from doing until it is fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StopOnError {
+    #[default]
+    Off,
+    /// A wrong letter isn't entered; only the right one moves on.
+    Letter,
+    /// The next word can't be started until the current one is right.
+    Word,
+}
+
+impl StopOnError {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "letter" => Some(Self::Letter),
+            "word" => Some(Self::Word),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -38,6 +62,9 @@ pub enum KeyAction {
     Ignore,
     FailTest,
     DeleteWord,
+    /// Record the character as typed, then remove it again: it is a mistake that counts in the
+    /// keystroke history, but never shows up in the typed text.
+    Reject,
 }
 
 pub struct TypingState<'a> {
@@ -45,6 +72,8 @@ pub struct TypingState<'a> {
     pub inputs: &'a [Input],
 }
 
+/// What a typed character does. The rules apply in this order: delete word on mistake, then
+/// difficulty (failing the test), then stop on error.
 pub fn map_key(rules: &InputRules, state: &TypingState, c: char) -> KeyAction {
     if is_word_submit(c) {
         if rules.delete_word_on_mistake && current_word_is_empty(state.expected, state.inputs) {
@@ -57,6 +86,14 @@ pub fn map_key(rules: &InputRules, state: &TypingState, c: char) -> KeyAction {
         if rules.difficulty == Difficulty::Expert && word_has_errors {
             return KeyAction::FailTest;
         }
+        match rules.stop_on_error {
+            StopOnError::Word if word_has_errors => return KeyAction::Ignore,
+            // Whitespace where a letter is expected is a wrong letter too.
+            StopOnError::Letter if letter_is_wrong(state.expected, state.inputs, c) => {
+                return KeyAction::Reject
+            }
+            _ => {}
+        }
     } else {
         let is_mistake = keystroke_is_mistake(state.expected, state.inputs, c);
         if rules.delete_word_on_mistake && is_mistake {
@@ -64,6 +101,9 @@ pub fn map_key(rules: &InputRules, state: &TypingState, c: char) -> KeyAction {
         }
         if rules.difficulty == Difficulty::Master && is_mistake {
             return KeyAction::FailTest;
+        }
+        if rules.stop_on_error == StopOnError::Letter && letter_is_wrong(state.expected, state.inputs, c) {
+            return KeyAction::Reject;
         }
     }
     KeyAction::Accept
@@ -84,6 +124,22 @@ pub fn map_delete_word(_rules: &InputRules, _state: &TypingState) -> KeyAction {
 /// Whitespace that submits/advances a word — same rule as [`crate::correction::correct_input_words`].
 fn is_word_submit(c: char) -> bool {
     is_whitespace_char(c)
+}
+
+/// Whether `c` isn't the letter at the cursor, position for position as the text is shown
+/// (unlike [`keystroke_is_mistake`], where an early space skips the rest of the word).
+fn letter_is_wrong(expected: &str, inputs: &[Input], c: char) -> bool {
+    let (_, _, typed, _) = correct_input_naive(expected, inputs);
+    let cursor = crate::text::grapheme_count(&typed);
+    let mut trial = inputs.to_vec();
+    trial.push(Input::Character(c));
+    let (positions, kinds, _, _) = correct_input_naive(expected, &trial);
+    // The verdict for the grapheme the letter landed on (the rest of the text follows as missed).
+    let kind = positions.iter().zip(&kinds).rev().find(|(&position, _)| position == cursor);
+    matches!(
+        kind,
+        Some((_, crate::input::InputKind::Incorrect | crate::input::InputKind::Additional))
+    )
 }
 
 fn keystroke_is_mistake(expected: &str, inputs: &[Input], c: char) -> bool {
