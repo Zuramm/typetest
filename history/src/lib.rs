@@ -893,7 +893,7 @@ mod tests {
         let metrics = sample_metrics();
         let requirements = sample_requirements();
         let data = sample_data(&metrics, &requirements, &timestamps, &inputs, &[], &[], &typed_positions);
-        store.record_session(&data).unwrap();
+        assert!(store.record_session(&data).unwrap().keystrokes_error.is_none());
 
         let (elapsed_ms, elapsed_ns): (Vec<i64>, Vec<i64>) = store
             .conn
