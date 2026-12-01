@@ -73,7 +73,7 @@
             "scale" : 7.07,
             "translation-in-points" : [
               0,
-              -67.5390625
+              0
             ]
           }
         }
@@ -157,7 +157,7 @@
             "scale" : 7.07,
             "translation-in-points" : [
               0,
-              -67.5390625
+              0
             ]
           }
         }
@@ -178,6 +178,11 @@
         {
           "fill-specializations" : [
             {
+              "value" : {
+                "solid" : "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            },
+            {
               "appearance" : "tinted",
               "value" : {
                 "solid" : "srgb:1.00000,1.00000,1.00000,0.33361"
@@ -185,13 +190,13 @@
             }
           ],
           "hidden" : false,
-          "image-name" : "0_bottom.svg",
-          "name" : "0_bottom",
+          "image-name" : "0_base.svg",
+          "name" : "0_base",
           "position" : {
             "scale" : 7.07,
             "translation-in-points" : [
               0,
-              -67.5390625
+              0
             ]
           }
         }

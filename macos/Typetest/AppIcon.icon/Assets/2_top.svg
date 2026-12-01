@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
 <svg width="144px" height="144px" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:2;">
-    <g id="ArtBoard11" affinity:id="ArtBoard1">
-        <path id="_2_top" affinity:id="2_top" d="M28,56.167C41.686,68.763 57.665,76.805 76,80.167L124,58.167C106.35,53.011 90.011,45.596 76,34.167L28,56.167Z" style="fill:#ebebeb;"/>
+    <g id="_2_top" affinity:id="2_top">
+        <path d="M114.334,57.221L83.758,72.598C75.055,76.776 64.837,78.782 59.84,77.789C53.667,76.563 44.268,73.046 34.258,65.039C27.583,59.7 29.692,51.594 36.359,48.072L66.095,33.194C71.651,30.634 82.484,32.406 89.121,37.593C96.819,43.61 105.258,47.923 114.523,50.333C120.485,51.884 120.356,54.143 114.334,57.221Z" style="fill:#e5f20d;"/>
     </g>
 </svg>
