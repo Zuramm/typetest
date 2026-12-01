@@ -95,6 +95,17 @@ struct StartScreen: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottomTrailing) {
+            Text("\(BuildInfo.commit) \(BuildInfo.subject)")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 240, alignment: .trailing)
+                .padding(8)
+                .help("Built from \(BuildInfo.commit) “\(BuildInfo.subject)”; + means uncommitted changes")
+                .textSelection(.enabled)
+        }
     }
 
     /// The grouped form's measured height can come out a few points short of its content,
