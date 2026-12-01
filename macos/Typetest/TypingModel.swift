@@ -37,6 +37,8 @@ final class TypingModel {
     var drillArgs: [String: ParamValue] = [:]
     /// Shown on the start screen, e.g. that a run finished or failed.
     private(set) var notice: String?
+    /// An error to show in a sheet, with its original message.
+    var errorReport: ErrorReport?
     /// The running selection's name; `nil` for a test from a file.
     private(set) var runName: String?
     /// Minutes of typing after which a run ends; `nil` for no timer. Remembered between
@@ -119,6 +121,8 @@ final class TypingModel {
             self.error = Self.message(for: error)
             return
         }
+        // The config may have been fixed since it last failed to load.
+        self.error = nil
         if library.profiles != profiles {
             TypetestShortcuts.updateAppShortcutParameters()
         }
@@ -224,7 +228,7 @@ final class TypingModel {
         do {
             run = try ProfileRun(selection: selection, timer: timerMinutes)
         } catch {
-            notice = Self.message(for: error)
+            errorReport = ErrorReport(title: "The run couldn't start", message: Self.message(for: error))
             return
         }
         runName = run?.name()
@@ -275,7 +279,8 @@ final class TypingModel {
                 backToPicker(notice: "“\(run.name())” finished")
             }
         case .failure(let error):
-            backToPicker(notice: Self.message(for: error))
+            errorReport = ErrorReport(title: "“\(run.name())” stopped with an error", message: Self.message(for: error))
+            backToPicker(notice: "“\(run.name())” stopped with an error")
         }
     }
 

@@ -1,16 +1,23 @@
 import SwiftUI
 
 struct ContentView: View {
-    let model: TypingModel
+    @Bindable var model: TypingModel
 
     var body: some View {
+        screen.errorSheet($model.errorReport)
+    }
+
+    @ViewBuilder
+    private var screen: some View {
         if let error = model.error {
-            Text(error)
-                .font(.system(.body, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Typetest can't continue", systemImage: "exclamationmark.triangle.fill")
+                    .font(.headline)
+                    .symbolRenderingMode(.multicolor)
+                ErrorDetails(message: error)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             switch model.screen {
             case .picker:

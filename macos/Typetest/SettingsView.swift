@@ -10,15 +10,14 @@ struct SettingsView: View {
     var body: some View {
         Group {
             if let error = store.loadError {
-                VStack(spacing: 12) {
-                    Text("config.toml can't be read")
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("config.toml can't be read", systemImage: "exclamationmark.triangle.fill")
                         .font(.headline)
-                    Text(error)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                        .symbolRenderingMode(.multicolor)
+                    ErrorDetails(message: error)
                     Button("Try Again") { store.reload() }
                 }
-                .padding(32)
+                .padding(24)
             } else if store.snapshot != nil {
                 TabView {
                     GeneralTab(store: store)
@@ -192,7 +191,7 @@ struct GeneralTab: View {
                 }
                 .formStyle(.grouped)
             }
-            ErrorFooter(error: error)
+            ErrorFooter(error: error, popsUp: false)
         }
         .onAppear { general = store.snapshot?.general }
         .onChange(of: store.snapshot?.general) { _, saved in general = saved }
@@ -203,18 +202,36 @@ struct GeneralTab: View {
     }
 }
 
+/// The last error in one line, with its whole message a click away. It pops up on its own
+/// after an explicit save; changes saved as they are made only show the line.
 struct ErrorFooter: View {
     let error: String?
+    var popsUp = true
+    @State private var report: ErrorReport?
 
     var body: some View {
-        if let error {
-            Text(error)
-                .foregroundStyle(.red)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if let error {
+                HStack {
+                    Text(error)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer()
+                    Button("Details…") { show(error) }
+                }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
+            }
         }
+        .onChange(of: error) { _, error in
+            if popsUp, let error { show(error) }
+        }
+        .errorSheet($report)
+    }
+
+    private func show(_ error: String) {
+        report = ErrorReport(title: "The change couldn't be saved", message: error)
     }
 }
 
