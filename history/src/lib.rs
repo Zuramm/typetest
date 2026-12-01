@@ -125,7 +125,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -408,6 +408,13 @@ fn migrate_add_origin(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// Version 13: adds each keystroke's time in nanoseconds (`elapsed_ns`). `elapsed_ms` is cut
+/// to whole milliseconds, so a gap stored as exactly 1000 ms could have been 999.6 ms, and
+/// per-second metrics like consistency couldn't be reproduced from it. NULL before v13.
+fn migrate_add_elapsed_ns(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE keystrokes ADD COLUMN elapsed_ns INTEGER;")
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -435,6 +442,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             9 => migrate_add_stop_on_error(&tx),
             10 => migrate_add_correction(&tx),
             11 => migrate_add_origin(&tx),
+            12 => migrate_add_elapsed_ns(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -617,9 +625,7 @@ fn insert_keystrokes(
     let mut typed_positions = data.typed_positions.iter().copied();
 
     for (input, &at) in data.inputs.iter().zip(data.timestamps.iter()) {
-        let elapsed_ms = first_timestamp
-            .map(|first| (at - first).as_millis() as i64)
-            .unwrap_or(0);
+        let elapsed = first_timestamp.map(|first| at - first).unwrap_or_default();
         let (kind, character) = match input {
             Input::Character(c) => ("char", Some(c.to_string())),
             Input::DeleteLetter => ("delete_letter", None),
@@ -641,7 +647,8 @@ fn insert_keystrokes(
             &savepoint,
             NewKeystroke {
                 session_id,
-                elapsed_ms,
+                elapsed_ms: elapsed.as_millis() as i64,
+                elapsed_ns: elapsed.as_nanos() as i64,
                 kind,
                 character: character.as_deref(),
                 expected_position,
@@ -662,6 +669,7 @@ fn insert_keystrokes(
 struct NewKeystroke<'a> {
     session_id: i64,
     elapsed_ms: i64,
+    elapsed_ns: i64,
     kind: &'a str,
     character: Option<&'a str>,
     expected_position: Option<usize>,
@@ -674,8 +682,8 @@ fn insert_keystroke(conn: &Connection, row: NewKeystroke) -> rusqlite::Result<()
     conn.prepare_cached(
         "INSERT INTO keystrokes (
             session_id, elapsed_ms, kind, character,
-            expected_position, typed_position, correction, expected
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            expected_position, typed_position, correction, expected, elapsed_ns
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?
     .execute(params![
         row.session_id,
@@ -686,6 +694,7 @@ fn insert_keystroke(conn: &Connection, row: NewKeystroke) -> rusqlite::Result<()
         row.typed_position.map(|position| position as i64),
         row.correction,
         row.expected,
+        row.elapsed_ns,
     ])?;
     Ok(())
 }
@@ -872,6 +881,42 @@ mod tests {
     }
 
     #[test]
+    fn elapsed_ns_reproduces_the_seconds_consistency_counts() {
+        let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
+        let start = Instant::now();
+        // The second window starts at 1000.9 ms; 2000.1 ms is 999.2 ms later and still in it,
+        // though their `elapsed_ms` are 1000 apart.
+        let timestamps = [0, 500_000_000, 1_000_900_000, 1_500_000_000, 2_000_100_000, 2_600_000_000]
+            .map(|ns| start + Duration::from_nanos(ns));
+        let inputs = vec![Input::Character('a'); timestamps.len()];
+        let typed_positions: Vec<usize> = (0..timestamps.len()).collect();
+        let metrics = sample_metrics();
+        let requirements = sample_requirements();
+        let data = sample_data(&metrics, &requirements, &timestamps, &inputs, &[], &[], &typed_positions);
+        store.record_session(&data).unwrap();
+
+        let (elapsed_ms, elapsed_ns): (Vec<i64>, Vec<i64>) = store
+            .conn
+            .prepare("SELECT elapsed_ms, elapsed_ns FROM keystrokes ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
+            .unwrap()
+            .into_iter()
+            .unzip();
+        assert_eq!(elapsed_ms[4] - elapsed_ms[2], 1000);
+        let restored: Vec<Instant> = elapsed_ns
+            .iter()
+            .map(|&ns| start + Duration::from_nanos(ns as u64))
+            .collect();
+        assert_eq!(
+            logic::consistency_by_second(&restored).to_bits(),
+            logic::consistency_by_second(&timestamps).to_bits()
+        );
+    }
+
+    #[test]
     fn record_and_query_session() {
         let mut store = HistoryStore::open(Path::new(":memory:")).unwrap();
 
@@ -934,6 +979,15 @@ mod tests {
             .unwrap();
         assert_eq!(consistency_raw, 0.1);
         assert!(met);
+        let elapsed_ns: Vec<i64> = store
+            .conn
+            .prepare("SELECT elapsed_ns FROM keystrokes ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(elapsed_ns, [0, 100_000_000, 250_000_000, 300_000_000]);
         assert_eq!(title.as_deref(), Some("batch 3/10"));
         let profile: Option<String> = store
             .conn

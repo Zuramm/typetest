@@ -76,7 +76,7 @@ pub(crate) fn keypresses_each_second(timestamps: &[Instant]) -> Vec<usize> {
         let mut count = 1;
 
         for &time in iter {
-            if (time - start).as_secs_f64() >= 1.0 {
+            if time - start >= Duration::from_secs(1) {
                 history.push(count);
                 count = 1;
                 start = time;
