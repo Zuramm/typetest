@@ -256,6 +256,8 @@ final class TypingModel {
         let next = PreparedStep()
         prepared = next
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // The scripts may run commands found through the shell's PATH.
+            ShellPath.wait()
             let step = Result { try run.next(outcome: outcome) }
             DispatchQueue.main.async {
                 guard let self, self.run === run, self.prepared === next else { return }

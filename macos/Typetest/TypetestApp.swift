@@ -8,6 +8,7 @@ struct TypetestApp: App {
     @State private var config = ConfigStore()
 
     init() {
+        ShellPath.load()
         let model = TypingModel(arguments: LaunchArguments.parse(CommandLine.arguments))
         _model = State(initialValue: model)
         StartProfileIntent.model = model
