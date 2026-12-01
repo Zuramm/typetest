@@ -11,6 +11,7 @@ struct TypetestApp: App {
         Window("Typetest", id: "main") {
             ContentView(model: model)
                 .frame(minWidth: 520, minHeight: 320)
+                .onAppear { appDelegate.model = model }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -26,6 +27,9 @@ struct TypetestApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// For the Dock menu.
+    var model: TypingModel?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Launched straight from a terminal, the app would otherwise open behind it.
         NSApp.activate()
@@ -33,6 +37,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// The profiles, to start one from the Dock; the running one is checked.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let model, !model.library.profiles.isEmpty else { return nil }
+        let menu = NSMenu()
+        for profile in model.library.profiles {
+            let item = NSMenuItem(title: profile.name, action: #selector(startProfile(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = profile.id
+            item.state = profile.id == model.runningProfileId ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func startProfile(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        NSApp.activate()
+        model?.startProfile(id: id)
     }
 }
 

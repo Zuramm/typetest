@@ -199,6 +199,20 @@ final class TypingModel {
         start()
     }
 
+    /// Starts a profile from outside the start screen (the Dock menu). A running run ends
+    /// first, so a profile's saved state is written before it is read again.
+    func startProfile(id: String) {
+        guard arguments == nil, library.profiles.contains(where: { $0.id == id }) else { return }
+        stopRun { [weak self] in
+            guard let self, let profile = self.library.profiles.first(where: { $0.id == id }) else { return }
+            self.selectProfile(profile)
+            self.start()
+        }
+    }
+
+    /// The running run's profile; `nil` on the start screen or without a profile.
+    var runningProfileId: String? { run == nil ? nil : profileId }
+
     /// Runs what the start screen shows.
     func start() {
         guard let sourceId, let generatorId else { return }
@@ -309,8 +323,18 @@ final class TypingModel {
 
     /// Esc: a run ends (recording the test as it ended); a test from a file quits the app.
     func escape() {
-        guard let run else {
+        guard run != nil else {
             NSApp.terminate(nil)
+            return
+        }
+        stopRun()
+    }
+
+    /// Ends the run, recording the test as it ended, and calls `then` once its scripts have
+    /// stopped.
+    private func stopRun(then: (() -> Void)? = nil) {
+        guard let run else {
+            then?()
             return
         }
         let outcome: RunOutcome? = switch (screen, state) {
@@ -319,7 +343,10 @@ final class TypingModel {
         default: nil
         }
         // Off the main thread: while the script prepares a test, stopping waits for it.
-        DispatchQueue.global(qos: .userInitiated).async { run.stop(outcome: outcome) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            run.stop(outcome: outcome)
+            if let then { DispatchQueue.main.async(execute: then) }
+        }
         backToPicker(notice: "“\(run.name())” stopped")
     }
 
