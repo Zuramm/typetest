@@ -112,11 +112,15 @@ final class TypingModel {
     /// Reads the library again, so edits to `config.toml` show up on the start screen. Keeps
     /// what is picked while it still exists.
     func refreshLibrary() {
+        let profiles = library.profiles
         do {
             library = try Typetest.loadLibrary()
         } catch {
             self.error = Self.message(for: error)
             return
+        }
+        if library.profiles != profiles {
+            TypetestShortcuts.updateAppShortcutParameters()
         }
         if let sourceId, library.sources.contains(where: { $0.id == sourceId }),
            generators.contains(where: { $0.id == generatorId }) {
@@ -192,15 +196,8 @@ final class TypingModel {
         Dictionary(uniqueKeysWithValues: (params ?? []).map { ($0.name, $0.defaultValue) })
     }
 
-    /// Starts the profile at `index` as it is in the config (⌘1 to ⌘9).
-    func startProfile(at index: Int) {
-        guard library.profiles.indices.contains(index) else { return }
-        selectProfile(library.profiles[index])
-        start()
-    }
-
-    /// Starts a profile from outside the start screen (the Dock menu). A running run ends
-    /// first, so a profile's saved state is written before it is read again.
+    /// Starts a profile as it is in the config (Profiles menu, Dock menu, Shortcuts). A running
+    /// run ends first, so a profile's saved state is written before it is read again.
     func startProfile(id: String) {
         guard arguments == nil, library.profiles.contains(where: { $0.id == id }) else { return }
         stopRun { [weak self] in
@@ -211,7 +208,7 @@ final class TypingModel {
     }
 
     /// The running run's profile; `nil` on the start screen or without a profile.
-    var runningProfileId: String? { run == nil ? nil : profileId }
+    private(set) var runningProfileId: String?
 
     /// Runs what the start screen shows.
     func start() {
@@ -231,6 +228,7 @@ final class TypingModel {
             return
         }
         runName = run?.name()
+        runningProfileId = profileId
         runTimer = timerMinutes
         notice = nil
         advance(nil)
@@ -298,6 +296,7 @@ final class TypingModel {
         prepared = nil
         session = nil
         runName = nil
+        runningProfileId = nil
         runTimer = nil
         timerText = nil
         self.notice = notice
@@ -332,7 +331,7 @@ final class TypingModel {
 
     /// Ends the run, recording the test as it ended, and calls `then` once its scripts have
     /// stopped.
-    private func stopRun(then: (() -> Void)? = nil) {
+    func stopRun(then: (() -> Void)? = nil) {
         guard let run else {
             then?()
             return

@@ -57,7 +57,7 @@ struct ContentView: View {
 }
 
 /// The start screen: a profile fills in source, generator, drill and parameters, which can be
-/// changed before starting. ⌘1 to ⌘9 start the first nine profiles as they are.
+/// changed before starting. The Profiles menu starts one as it is (⌘1 to ⌘9 for the first nine).
 struct StartScreen: View {
     @Bindable var model: TypingModel
 
@@ -88,7 +88,6 @@ struct StartScreen: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(profileShortcuts)
     }
 
     /// The grouped form's measured height can come out a few points short of its content,
@@ -171,15 +170,6 @@ struct StartScreen: View {
 
     private func sourceLabel(_ source: SourceInfo) -> String {
         [source.name, source.language].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// Invisible buttons for ⌘1 to ⌘9.
-    private var profileShortcuts: some View {
-        ForEach(Array(model.library.profiles.prefix(9).enumerated()), id: \.element.id) { index, _ in
-            Button("") { model.startProfile(at: index) }
-                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                .hidden()
-        }
     }
 }
 

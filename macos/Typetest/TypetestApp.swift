@@ -4,8 +4,14 @@ import SwiftUI
 @main
 struct TypetestApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var model = TypingModel(arguments: LaunchArguments.parse(CommandLine.arguments))
+    @State private var model: TypingModel
     @State private var config = ConfigStore()
+
+    init() {
+        let model = TypingModel(arguments: LaunchArguments.parse(CommandLine.arguments))
+        _model = State(initialValue: model)
+        StartProfileIntent.model = model
+    }
 
     var body: some Scene {
         Window("Typetest", id: "main") {
@@ -18,11 +24,45 @@ struct TypetestApp: App {
                 Button("Restart Test") { model.restart() }
                     .keyboardShortcut("r")
             }
+            CommandMenu("Profiles") {
+                ProfilesMenu(model: model)
+            }
         }
 
         Settings {
             SettingsView(store: config)
         }
+    }
+}
+
+/// The profiles as they are in the config, the first nine on ⌘1 to ⌘9; the running one is
+/// checked.
+struct ProfilesMenu: View {
+    let model: TypingModel
+
+    var body: some View {
+        if model.library.profiles.isEmpty {
+            Text("No Profiles")
+        }
+        ForEach(Array(model.library.profiles.enumerated()), id: \.element.id) { index, profile in
+            item(profile, shortcut: index < 9 ? shortcut(index + 1) : nil)
+        }
+        Divider()
+        Button("Stop Run") { model.stopRun() }
+            .keyboardShortcut(".")
+            .disabled(model.runName == nil)
+    }
+
+    private func item(_ profile: ProfileInfo, shortcut: KeyboardShortcut?) -> some View {
+        let running = Binding<Bool>(
+            get: { model.runningProfileId == profile.id },
+            set: { _ in model.startProfile(id: profile.id) }
+        )
+        return Toggle(profile.name, isOn: running).keyboardShortcut(shortcut)
+    }
+
+    private func shortcut(_ digit: Int) -> KeyboardShortcut {
+        KeyboardShortcut(KeyEquivalent(Character(String(digit))), modifiers: .command)
     }
 }
 
