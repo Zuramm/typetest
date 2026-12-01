@@ -76,6 +76,8 @@ final class TypingModel {
     /// `[display]` from `config.toml`, for tests from a file.
     private let fileSettings: AppSettings
     @ObservationIgnored private var run: ProfileRun?
+    /// The run's next step, being prepared since the last test ended.
+    @ObservationIgnored private var prepared: PreparedStep?
     @ObservationIgnored private var session: Session?
     /// Matches the keyboard layout to `language` while a test runs and the app is in front.
     @ObservationIgnored private var keyboard: KeyboardSwitch?
@@ -223,28 +225,45 @@ final class TypingModel {
     /// Records how the test ended and lets the script prepare the next one. Scripts may run
     /// slow commands, so this happens off the main thread.
     private func advance(_ outcome: RunOutcome?) {
-        guard let run else { return }
+        guard run != nil else { return }
         endTest()
         screen = .loading
+        prepareNext(outcome)
+        prepared?.whenReady { [weak self] step in self?.show(step) }
+    }
+
+    /// Hands the finished test's result to the run and lets its scripts prepare the next test
+    /// in the background, so a slow generator (a Wikipedia article) works while the results
+    /// show. The drill gets the result it would get on ⏎ anyway.
+    private func prepareNext(_ outcome: RunOutcome?) {
+        guard let run else { return }
+        let next = PreparedStep()
+        prepared = next
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let step = Result { try run.next(outcome: outcome) }
             DispatchQueue.main.async {
-                guard let self, self.run === run else { return }
-                switch step {
-                case .success(.test(let test)):
-                    self.begin(test)
-                case .success(.finished):
-                    if run.timerReached(), let minutes = self.timerMinutes {
-                        self.backToPicker(notice: "\(Int(minutes)) minutes typed: the timer ended “\(run.name())”")
-                    } else if let message = run.finishedMessage() {
-                        self.backToPicker(notice: message)
-                    } else {
-                        self.backToPicker(notice: "“\(run.name())” finished")
-                    }
-                case .failure(let error):
-                    self.backToPicker(notice: Self.message(for: error))
-                }
+                guard let self, self.run === run, self.prepared === next else { return }
+                next.finish(step)
             }
+        }
+    }
+
+    private func show(_ step: Result<ProfileStep, Error>) {
+        guard let run else { return }
+        prepared = nil
+        switch step {
+        case .success(.test(let test)):
+            begin(test)
+        case .success(.finished):
+            if run.timerReached(), let minutes = timerMinutes {
+                backToPicker(notice: "\(Int(minutes)) minutes typed: the timer ended “\(run.name())”")
+            } else if let message = run.finishedMessage() {
+                backToPicker(notice: message)
+            } else {
+                backToPicker(notice: "“\(run.name())” finished")
+            }
+        case .failure(let error):
+            backToPicker(notice: Self.message(for: error))
         }
     }
 
@@ -262,6 +281,7 @@ final class TypingModel {
     private func backToPicker(notice: String?) {
         endTest()
         run = nil
+        prepared = nil
         session = nil
         runName = nil
         runTimer = nil
@@ -276,7 +296,15 @@ final class TypingModel {
     /// Return: the next test of a run, once this one is over.
     func next() {
         guard run != nil, screen == .test, state != .typing else { return }
-        advance(state == .done ? .done : .failed)
+        guard let prepared else {
+            advance(state == .done ? .done : .failed)
+            return
+        }
+        if prepared.step == nil {
+            endTest()
+            screen = .loading
+        }
+        prepared.whenReady { [weak self] step in self?.show(step) }
     }
 
     /// Esc: a run ends (recording the test as it ended); a test from a file quits the app.
@@ -410,6 +438,9 @@ final class TypingModel {
         hitSummary = hitReference.map { session.hitSummary(reference: $0, samples: TypingNSView.heatmapSamples) }
         self.state = state
         updateKeyboard()
+        if run != nil {
+            prepareNext(state == .done ? .done : .failed)
+        }
     }
 
     // MARK: - Keyboard layout
@@ -459,6 +490,29 @@ final class TypingModel {
             return message
         default:
             return error.localizedDescription
+        }
+    }
+}
+
+/// A run's next step, prepared in the background: whoever waits for it is called once it is
+/// there (right away if it already is).
+private final class PreparedStep {
+    private(set) var step: Result<ProfileStep, Error>?
+    private var waiting: ((Result<ProfileStep, Error>) -> Void)?
+
+    func finish(_ step: Result<ProfileStep, Error>) {
+        self.step = step
+        if let waiting {
+            self.waiting = nil
+            waiting(step)
+        }
+    }
+
+    func whenReady(_ action: @escaping (Result<ProfileStep, Error>) -> Void) {
+        if let step {
+            action(step)
+        } else {
+            waiting = action
         }
     }
 }
