@@ -98,7 +98,12 @@ pub fn consistency_score(raw: f64) -> f64 {
 }
 
 pub fn consistency_by_second(timestamps: &[Instant]) -> f64 {
-    let history = keypresses_each_second(timestamps);
+    let mut history = keypresses_each_second(timestamps);
+    // The last count covers less than a second, where the test happened to end; counted as a
+    // whole second it looked like a slow one and made the score jump from test to test.
+    if history.len() > 1 {
+        history.pop();
+    }
     let mean = (history.iter().sum::<usize>() as f64) / (history.len() as f64);
     let standard_deviation = history
         .iter()
@@ -376,7 +381,8 @@ mod tests {
         test_cases! {
             single_timestamp: (timestamps![], 0.0),
             perfect_consistency: (timestamps![19 * 100], 0.0),
-            varying_speed: (timestamps![4 * 400, 800, 6 * 100], 0.54),
+            varying_speed: (timestamps![4 * 400, 800, 6 * 100], 0.2),
+            ignores_the_last_partial_second: (timestamps![9 * 100, 100, 9 * 100, 100, 100], 0.0),
             two_seconds_equal_speed: (timestamps![3 * 100], 0.0),
         }
     }
