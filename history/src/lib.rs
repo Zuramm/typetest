@@ -125,7 +125,7 @@ pub struct RecordOutcome {
 
 /// Current schema version, stored in `PRAGMA user_version`. Bump it and add a match arm in
 /// [`migrate`] for every schema change; never edit a migration that has shipped.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 /// Version 1: the original schema. Uses `IF NOT EXISTS` because databases created before
 /// versioning was introduced already have these tables but report `user_version = 0`.
@@ -415,6 +415,16 @@ fn migrate_add_elapsed_ns(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE keystrokes ADD COLUMN elapsed_ns INTEGER;")
 }
 
+/// Version 14: adds the commit the recording program was built from (`build_commit`, e.g.
+/// `75d4f53`, `+` for uncommitted changes), so a change in metrics can be traced to a change
+/// in the code. NULL before v14 and for builds outside a git checkout.
+fn migrate_add_build_commit(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE sessions ADD COLUMN build_commit TEXT;")
+}
+
+/// The commit this program is built from, see `build.rs`.
+pub const BUILD_COMMIT: Option<&str> = option_env!("TYPETEST_COMMIT");
+
 fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
     let tx = conn.transaction().map_err(HistoryError::Migrate)?;
     let found: i64 = tx
@@ -443,6 +453,7 @@ fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
             10 => migrate_add_correction(&tx),
             11 => migrate_add_origin(&tx),
             12 => migrate_add_elapsed_ns(&tx),
+            13 => migrate_add_build_commit(&tx),
             _ => unreachable!("no migration from schema version {version}"),
         }
         .map_err(HistoryError::Migrate)?;
@@ -549,10 +560,11 @@ impl HistoryStore {
                 delete_word_mode, delete_word_stop_at_punctuation,
                 standardize_typography, header_mode, random_words, title, pace_wpm,
                 hit_error_bar, profile, stop_on_error, correction,
-                generator, drill, suite, suite_title
+                generator, drill, suite, suite_title, build_commit
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35,
+                ?36
             )",
             params![
                 data.started_at_ms as i64,
@@ -590,6 +602,7 @@ impl HistoryStore {
                 data.origin.drill,
                 data.origin.suite,
                 data.origin.suite_title,
+                BUILD_COMMIT,
             ],
         )
         .map_err(HistoryError::RecordSession)?;
@@ -988,6 +1001,12 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(elapsed_ns, [0, 100_000_000, 250_000_000, 300_000_000]);
+        let build_commit: Option<String> = store
+            .conn
+            .query_row("SELECT build_commit FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(build_commit.as_deref(), BUILD_COMMIT);
+        assert!(BUILD_COMMIT.is_some(), "built from a git checkout");
         assert_eq!(title.as_deref(), Some("batch 3/10"));
         let profile: Option<String> = store
             .conn
