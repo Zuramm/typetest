@@ -70,9 +70,12 @@ pub fn wpm_from_timestamps(timestamps: &[Instant]) -> f64 {
 
 /// Gaps longer than this are pauses, not rhythm.
 const LONGEST_GAP: Duration = Duration::from_secs(2);
+/// Gaps shorter than this are two keys pressed almost together (rollover), not rhythm. On the
+/// log scale one of them would outweigh the whole test.
+const SHORTEST_GAP: Duration = Duration::from_millis(50);
 
 /// The gaps between keystrokes that show the typing rhythm: each one ends at a correctly typed
-/// character that doesn't directly follow a deletion, and is at most 2 s long.
+/// character that doesn't directly follow a deletion, and is between 50 ms and 2 s long.
 ///
 /// `kinds` has one verdict per typed character in typing order, as given when it was typed
 /// (`TestRunner::correction` without the missed ones).
@@ -88,7 +91,7 @@ pub fn rhythm_gaps(inputs: &[Input], timestamps: &[Instant], kinds: &[InputKind]
         if let Some((before, then)) = previous {
             let after_deletion = matches!(before, Input::DeleteLetter | Input::DeleteWord(_));
             let gap = at - then;
-            if correct && !after_deletion && gap <= LONGEST_GAP {
+            if correct && !after_deletion && (SHORTEST_GAP..=LONGEST_GAP).contains(&gap) {
                 gaps.push(gap);
             }
         }
@@ -386,6 +389,13 @@ mod tests {
             let inputs = [Character('a'), Character('b'), Character('c')];
             let kinds = [Correct, Correct, Correct];
             assert_eq!(gaps_ms(&inputs, &[0, 2000, 4001], &kinds), [2000]);
+        }
+
+        #[test]
+        fn rollover_shorter_than_50_ms_is_left_out() {
+            let inputs = [Character('a'), Character('b'), Character('c'), Character('d')];
+            let kinds = [Correct, Correct, Correct, Correct];
+            assert_eq!(gaps_ms(&inputs, &[0, 150, 157, 207], &kinds), [150, 50]);
         }
 
         #[test]
