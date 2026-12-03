@@ -102,8 +102,11 @@ pub fn rhythm_gaps(inputs: &[Input], timestamps: &[Instant], kinds: &[InputKind]
 
 /// The standard deviation of the gaps' logarithms (population, divided by n): how much the
 /// time per character varies as a factor, so twice as slow weighs as much as twice as fast.
-/// NaN without gaps.
+/// 0 without gaps (nothing uneven to measure), so a test always has a value to store.
 pub fn consistency_sigma(gaps: &[Duration]) -> f64 {
+    if gaps.is_empty() {
+        return 0.0;
+    }
     let logs: Vec<f64> = gaps.iter().map(|gap| (gap.as_secs_f64() * 1000.0).ln()).collect();
     let n = logs.len() as f64;
     let mean = logs.iter().sum::<f64>() / n;
@@ -418,7 +421,7 @@ mod tests {
             // sigma 0.247 (session 2905): cov sqrt(e^(0.247^2) - 1) = 0.2508.
             assert!((consistency_score(0.247) - 75.0).abs() < 0.2);
             assert!(consistency_score(f64::NAN).is_nan());
-            assert!(consistency_sigma(&[]).is_nan());
+            assert_eq!(consistency_sigma(&[]), 0.0);
         }
     }
 }
