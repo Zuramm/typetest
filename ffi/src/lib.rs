@@ -155,21 +155,19 @@ pub fn hit_edge_labels(reference: HitReference) -> HitEdgeLabels {
     HitEdgeLabels { early, late }
 }
 
-/// Where the hit error bar's zones end and how wide its track is, as shares of the reference
-/// interval, see [`logic::TRACK_SHARE`].
+/// How far from the middle the hit error bar's zones end, in track units (`1.0` is the edge),
+/// see [`logic::zone_end`].
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct HitShares {
+pub struct HitZoneEnds {
     pub perfect: f64,
     pub acceptable: f64,
-    pub track: f64,
 }
 
 #[uniffi::export]
-pub fn hit_shares() -> HitShares {
-    HitShares {
-        perfect: logic::PERFECT_SHARE,
-        acceptable: logic::ACCEPTABLE_SHARE,
-        track: logic::TRACK_SHARE,
+pub fn hit_zone_ends() -> HitZoneEnds {
+    HitZoneEnds {
+        perfect: logic::zone_end(logic::HitZone::Perfect),
+        acceptable: logic::zone_end(logic::HitZone::Acceptable),
     }
 }
 

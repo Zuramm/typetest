@@ -308,14 +308,15 @@ final class TypingNSView: NSView, NSTextInputClient {
         )
         let half = strip.width / 2
         let x = { (position: Double) in strip.midX + CGFloat(position) * half }
-        let shares = hitShares()
+        let ends = hitZoneEnds()
 
-        // Widest first, so each narrower zone is a pill on top of the wider one.
-        let zones: [(share: Double, zone: HitZone)] = [
-            (shares.track, .offBeat), (shares.acceptable, .acceptable), (shares.perfect, .perfect),
+        // Widest first, so each narrower zone is a pill on top of the wider one. The track is
+        // logarithmic, from double speed to half speed; `end` is in track units.
+        let zones: [(end: Double, zone: HitZone)] = [
+            (1, .offBeat), (ends.acceptable, .acceptable), (ends.perfect, .perfect),
         ]
-        for (share, zone) in zones {
-            let width = CGFloat(share / shares.track) * half * 2
+        for (end, zone) in zones {
+            let width = CGFloat(end) * half * 2
             let band = NSRect(x: strip.midX - width / 2, y: strip.midY - Self.bandHeight / 2, width: width, height: Self.bandHeight)
             color(for: zone).blended(withFraction: 0.55, of: .windowBackgroundColor)?.setFill()
             NSBezierPath(roundedRect: band, xRadius: Self.bandHeight / 2, yRadius: Self.bandHeight / 2).fill()
@@ -324,9 +325,9 @@ final class TypingNSView: NSView, NSTextInputClient {
         // Small unlabelled marks under the bands, where each zone ends.
         NSColor.secondaryLabelColor.setFill()
         let markY = strip.midY + Self.bandHeight / 2 + 2
-        for share in [shares.perfect, shares.acceptable, shares.track] {
+        for end in [ends.perfect, ends.acceptable, 1] {
             for side in [-1.0, 1.0] {
-                let markX = min(max(x(side * share / shares.track), strip.minX + 0.5), strip.maxX - 0.5)
+                let markX = min(max(x(side * end), strip.minX + 0.5), strip.maxX - 0.5)
                 NSRect(x: markX - 0.5, y: markY, width: 1, height: 4).fill()
             }
         }
