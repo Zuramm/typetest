@@ -182,6 +182,36 @@ pub fn hits(timestamps: &[Instant], inputs: &[Input], reference: HitReference) -
     hits
 }
 
+/// The sweeping cursor on the track at `now`: where a key pressed now would land, given the
+/// last keystroke. It enters at the early edge (double speed), crosses the middle when the next
+/// key is due and stops at the late edge; each keystroke starts it over. `None` while it is
+/// left of the track, and where the next key won't be a hit: before the first keystroke, after
+/// a deletion, in core mode without a previous interval, and once the last key is a pause ago.
+pub fn sweep(timestamps: &[Instant], inputs: &[Input], reference: HitReference, now: Instant) -> Option<f64> {
+    let count = inputs.len().min(timestamps.len());
+    let (Input::Character(_), &last) = (inputs.get(count.checked_sub(1)?)?, &timestamps[count - 1]) else {
+        return None;
+    };
+    let elapsed = now.saturating_duration_since(last);
+    if elapsed > MAX_INTERVAL {
+        return None;
+    }
+    let reference_ms = match reference {
+        HitReference::Cadence { target_ms } => target_ms,
+        HitReference::Core => {
+            // The interval before the last key, if it was a hit's.
+            let before = count.checked_sub(2)?;
+            let interval = last.saturating_duration_since(timestamps[before]);
+            if !matches!(inputs[before], Input::Character(_)) || interval > MAX_INTERVAL || interval.is_zero() {
+                return None;
+            }
+            interval.as_secs_f64() * 1000.0
+        }
+    };
+    let position = track_position(elapsed.as_secs_f64() * 1000.0 / reference_ms);
+    (position >= -1.0).then(|| position.min(1.0))
+}
+
 /// Where the pointer is: the mean of some hits' track positions and of their offsets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drift {
@@ -349,6 +379,33 @@ mod tests {
         assert_eq!(at(400), 1.0);
         assert_eq!(at(100), -1.0);
         assert!((at(283) - 0.5).abs() < 0.01, "{}", at(283));
+    }
+
+    #[test]
+    fn sweep_crosses_the_middle_when_the_next_key_is_due() {
+        let start = Instant::now();
+        let cadence = HitReference::cadence(60.0);
+        let inputs = inputs!["ab"];
+        let timestamps = times(start, &[300]);
+        let last = timestamps[1];
+        let sweep_at = |ms| sweep(&timestamps, &inputs, cadence, last + Duration::from_millis(ms));
+        // 200 ms target: off the track before 100 ms, the middle at 200 ms, the end at 400 ms.
+        assert_eq!(sweep_at(50), None);
+        assert_eq!(sweep_at(100), Some(-1.0));
+        assert_eq!(sweep_at(200), Some(0.0));
+        assert_eq!(sweep_at(1000), Some(1.0));
+        assert_eq!(sweep_at(2001), None);
+        // Core: against the interval before the last key (300 ms).
+        assert_eq!(sweep(&timestamps, &inputs, HitReference::Core, last + Duration::from_millis(300)), Some(0.0));
+        assert_eq!(sweep(&timestamps[..1], &inputs[..1], HitReference::Core, last), None);
+    }
+
+    #[test]
+    fn no_sweep_after_a_deletion() {
+        let start = Instant::now();
+        let inputs = inputs!["ab", delete_letter];
+        let timestamps = times(start, &[200, 200]);
+        assert_eq!(sweep(&timestamps, &inputs, HitReference::cadence(60.0), timestamps[2] + Duration::from_millis(200)), None);
     }
 
     #[test]

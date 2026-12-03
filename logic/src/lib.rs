@@ -56,6 +56,6 @@ pub use text::{grapheme_count, graphemes, is_whitespace_char, is_whitespace_grap
 pub use timing::{
     average, bin, density, drift, histogram, hits, spread, Drift, Hit, Spread, DENSITY_BANDWIDTH,
     HEATMAP_BINS, HitErrorBar, HitReference, HitZone, ACCEPTABLE_RATIO, DRIFT_HITS, MAX_INTERVAL,
-    PERFECT_RATIO, TRACK_RATIO, track_position, zone_at, zone_end,
+    PERFECT_RATIO, TRACK_RATIO, sweep, track_position, zone_at, zone_end,
 };
 pub use wrap::{cursor_cell, wrap_line_ranges, wrap_line_starts, wrap_line_starts_for_text};

@@ -1,12 +1,13 @@
-//! The pace caret: a second caret moving through the text at a target speed. It restarts at
-//! every keystroke, so it shows when the next key is due the way the hit error bar and the
-//! consistency measure it: one interval at the target speed after the last key.
+//! The pace caret: a second caret moving steadily through the text at a target speed, so you
+//! can see whether you are ahead of or behind it. It starts at the first keystroke and starts
+//! over only after the bigger breaks in rhythm, a deletion or a pause, which the hit error bar
+//! and the consistency leave out too.
 
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::display::DisplayParts;
+use crate::display::{build_display, DisplayParts};
 use crate::input::Input;
 use crate::runner::{TestRequirements, TestRunner};
 use crate::text::grapheme_count;
@@ -89,22 +90,38 @@ pub fn pace_position(elapsed: Duration, wpm: f64) -> f64 {
     elapsed.as_secs_f64() * wpm * 5.0 / 60.0
 }
 
-/// The pace caret's grapheme position in the shown text (`parts.text`) at `now`. It starts on
-/// the character typed last and reaches the next one when that key is due, so the moment it
-/// gets there is the moment to hit it; then it moves on at the same speed.
+/// The pace caret's grapheme position in the shown text (`parts.text`) at `now`. It moves at
+/// `wpm` from its anchor: the first keystroke, or the first character after a deletion or a
+/// pause ([`MAX_INTERVAL`]). It is on the anchor's character when that is typed and reaches
+/// each following one when it is due. Wrong keys don't move the anchor.
 ///
-/// `None` where the next interval won't count anyway: before the first keystroke, after a
-/// deletion (until the next character, where it starts over), once the last key is a pause
-/// ago ([`MAX_INTERVAL`]), and past the end of the text.
+/// `None` before the first keystroke, after a deletion (until the next character, the new
+/// anchor), once the last key is a pause ago, and past the end of the text.
 pub fn pace_caret(runner: &TestRunner, parts: &DisplayParts, wpm: f64, now: Instant) -> Option<f64> {
-    let (Some(Input::Character(_)), Some(&last)) = (runner.inputs().last(), runner.timestamps().last()) else {
+    let inputs = runner.inputs();
+    let timestamps = runner.timestamps();
+    let (Some(Input::Character(_)), Some(&last)) = (inputs.last(), timestamps.last()) else {
         return None;
     };
-    let since = now.saturating_duration_since(last);
-    if since > MAX_INTERVAL {
+    if now.saturating_duration_since(last) > MAX_INTERVAL {
         return None;
     }
-    let position = parts.cursor_grapheme.saturating_sub(1) as f64 + pace_position(since, wpm);
+    // Back from the last key to the first character of its unbroken stretch.
+    let anchor = (1..inputs.len())
+        .rev()
+        .find(|&i| {
+            !matches!(inputs[i - 1], Input::Character(_))
+                || timestamps[i].saturating_duration_since(timestamps[i - 1]) > MAX_INTERVAL
+        })
+        .unwrap_or(0);
+    // Where the anchor's character is shown: the cursor right after it, less one.
+    let at_anchor = if anchor + 1 == inputs.len() {
+        parts.cursor_grapheme
+    } else {
+        build_display(runner.expected(), &inputs[..=anchor], runner.correction_mode()).cursor_grapheme
+    };
+    let position = at_anchor.saturating_sub(1) as f64
+        + pace_position(now.saturating_duration_since(timestamps[anchor]), wpm);
     (position < grapheme_count(&parts.text) as f64).then_some(position)
 }
 
@@ -153,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn restarts_at_every_keystroke() {
+    fn moves_steadily_from_the_first_keystroke() {
         let mut runner = TestRunner::new("abcdef");
         assert_eq!(caret(&runner, Instant::now()), None);
 
@@ -162,21 +179,10 @@ mod tests {
         runner.push(Input::Character('a'), start);
         assert_eq!(caret(&runner, start), Some(0.0));
         assert_eq!(caret(&runner, at(start, 200)), Some(1.0));
-        // `b` 300 ms later: the caret jumps back onto it and `c` is due 200 ms after that.
+        // A late `b` and a wrong key don't hold it up: `d` is due at 600 ms.
         runner.push(Input::Character('b'), at(start, 300));
-        assert_eq!(caret(&runner, at(start, 300)), Some(1.0));
-        assert_eq!(caret(&runner, at(start, 500)), Some(2.0));
-        // A `now` before the last keystroke (clock skew between callers) is that keystroke.
-        assert_eq!(caret(&runner, at(start, 100)), Some(1.0));
-    }
-
-    #[test]
-    fn a_wrong_key_restarts_it_like_any_other() {
-        let mut runner = TestRunner::new("abcdef");
-        let start = Instant::now();
-        runner.push(Input::Character('a'), start);
-        runner.push(Input::Character('x'), at(start, 200));
-        assert_eq!(caret(&runner, at(start, 400)), Some(2.0));
+        runner.push(Input::Character('x'), at(start, 450));
+        assert_eq!(caret(&runner, at(start, 600)), Some(3.0));
     }
 
     #[test]
@@ -187,12 +193,15 @@ mod tests {
         runner.push(Input::Character('x'), at(start, 200));
         runner.push(Input::DeleteLetter, at(start, 400));
         assert_eq!(caret(&runner, at(start, 500)), None);
-        // The next character starts it over there.
+        // The next character starts it over there, and it moves on from there.
         runner.push(Input::Character('b'), at(start, 900));
         assert_eq!(caret(&runner, at(start, 1000)), Some(1.5));
-        // Moving on until the last key is a pause ago.
-        assert_eq!(caret(&runner, at(start, 900 + 1900)), Some(10.5));
-        assert_eq!(caret(&runner, at(start, 900 + 2001)), None);
+        runner.push(Input::Character('c'), at(start, 1300));
+        assert_eq!(caret(&runner, at(start, 1300)), Some(3.0));
+        // Hidden once the last key is a pause ago; the key after the pause is a new anchor.
+        assert_eq!(caret(&runner, at(start, 1300 + 2001)), None);
+        runner.push(Input::Character('d'), at(start, 1300 + 2500));
+        assert_eq!(caret(&runner, at(start, 1300 + 2500)), Some(3.0));
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub fn render(
     reference: HitReference,
     hits: &[Hit],
     drift: Option<Drift>,
+    sweep: Option<f64>,
     now: Instant,
 ) {
     let pointer_y = area.y + 1;
@@ -98,6 +99,11 @@ pub fn render(
             "┆"
         };
         set(buffer, area.x + column(hit.position), track_y, symbol, mix(zone_rgb(hit.zone), FADED, t));
+    }
+
+    // Where a key pressed now would land; the next keystroke leaves its tick there.
+    if let Some(position) = sweep {
+        set(buffer, area.x + column(position), track_y, "●", Color::White);
     }
 
     if let Some(drift) = drift {
@@ -250,7 +256,7 @@ mod tests {
     fn rows(hits: &[Hit], drift: Option<Drift>, now: Instant) -> Vec<String> {
         let area = Rect::new(0, 0, WIDTH, HEIGHT);
         let mut buffer = Buffer::empty(area);
-        render(&mut buffer, area, HitReference::cadence(60.0), hits, drift, now);
+        render(&mut buffer, area, HitReference::cadence(60.0), hits, drift, None, now);
         (0..HEIGHT)
             .map(|y| (0..WIDTH).map(|x| buffer[(x, y)].symbol()).collect())
             .collect()
@@ -275,6 +281,14 @@ mod tests {
         assert_eq!(track[40], '─');
         assert_eq!(rows[1].chars().position(|c| c == '▼'), Some(25));
         assert_eq!(rows[0].find("+25ms"), Some(23));
+    }
+
+    #[test]
+    fn sweep_shows_on_the_track() {
+        let area = Rect::new(0, 0, WIDTH, HEIGHT);
+        let mut buffer = Buffer::empty(area);
+        render(&mut buffer, area, HitReference::cadence(60.0), &[], None, Some(0.5), Instant::now());
+        assert_eq!(buffer[(30, 2)].symbol(), "●");
     }
 
     #[test]
