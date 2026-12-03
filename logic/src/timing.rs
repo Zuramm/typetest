@@ -5,6 +5,10 @@
 //! to a reference: a fixed target IKI in [`HitReference::Cadence`] mode, or the previous IKI in
 //! [`HitReference::Core`] mode, which rewards smooth changes of speed instead of a fixed one.
 //! Positive offsets are late (slower than the reference), negative ones early.
+//!
+//! The track is logarithmic in the interval: its middle is the reference, its edges are double
+//! speed (half the interval, early) and half speed (twice the interval, late), so being twice
+//! as fast is as far from the middle as being twice as slow.
 
 use std::time::{Duration, Instant};
 
@@ -60,32 +64,59 @@ impl HitReference {
         }
     }
 
-    /// Offset at the track's edges in ms, for labelling them. `None` in core mode, where the
-    /// reference changes with every keystroke, so the edge is only fixed as a share.
-    pub fn edge_ms(self) -> Option<f64> {
-        match self {
-            Self::Cadence { target_ms } => Some(TRACK_SHARE * target_ms),
-            Self::Core => None,
-        }
-    }
-
-    /// Labels for the track's early and late edge: `-100ms`/`+100ms`, or `-60%`/`+60%` in
-    /// core mode.
+    /// Labels for the track's early and late edge, double and half speed: `-100ms`/`+200ms`
+    /// at 60 wpm, or `-50%`/`+100%` in core mode, where the reference changes with every
+    /// keystroke.
     pub fn edge_labels(self) -> (String, String) {
-        let edge = match self.edge_ms() {
-            Some(ms) => format!("{}ms", ms.round()),
-            None => format!("{}%", (TRACK_SHARE * 100.0).round()),
-        };
-        (format!("-{edge}"), format!("+{edge}"))
+        let early = 1.0 / TRACK_RATIO - 1.0;
+        let late = TRACK_RATIO - 1.0;
+        match self {
+            Self::Cadence { target_ms } => (
+                format!("{}ms", (early * target_ms).round()),
+                format!("+{}ms", (late * target_ms).round()),
+            ),
+            Self::Core => (
+                format!("{}%", (early * 100.0).round()),
+                format!("+{}%", (late * 100.0).round()),
+            ),
+        }
     }
 }
 
-/// Zone boundaries and track half-width, as shares of the reference interval, so the bar feels
-/// the same at any speed. Full widths: perfect 25%, acceptable 50%, the whole track 120%, so at
-/// 60 wpm (200 ms) the track ends at ±120 ms.
-pub const PERFECT_SHARE: f64 = 0.125;
-pub const ACCEPTABLE_SHARE: f64 = 0.25;
-pub const TRACK_SHARE: f64 = 0.60;
+/// Zone ends and the track's edges as factors of the reference interval, either way, so the bar
+/// feels the same at any speed: perfect within 1.125 times faster or slower, acceptable within
+/// 1.25 times, and the edges at double and half speed. At 60 wpm (200 ms) the track runs from
+/// 100 ms to 400 ms.
+pub const PERFECT_RATIO: f64 = 1.125;
+pub const ACCEPTABLE_RATIO: f64 = 1.25;
+pub const TRACK_RATIO: f64 = 2.0;
+
+/// Where an interval `ratio` times the reference lies on the track: `-1.0` at double speed,
+/// `0.0` on time, `1.0` at half speed; beyond the edges it is past `±1.0`.
+pub fn track_position(ratio: f64) -> f64 {
+    ratio.ln() / TRACK_RATIO.ln()
+}
+
+/// How far from the middle a zone ends, in track units (`1.0` is the edge).
+pub fn zone_end(zone: HitZone) -> f64 {
+    match zone {
+        HitZone::Perfect => track_position(PERFECT_RATIO),
+        HitZone::Acceptable => track_position(ACCEPTABLE_RATIO),
+        HitZone::OffBeat => 1.0,
+    }
+}
+
+/// The zone at a track position.
+pub fn zone_at(position: f64) -> HitZone {
+    let distance = position.abs();
+    if distance <= zone_end(HitZone::Perfect) {
+        HitZone::Perfect
+    } else if distance <= zone_end(HitZone::Acceptable) {
+        HitZone::Acceptable
+    } else {
+        HitZone::OffBeat
+    }
+}
 
 /// Intervals longer than this are pauses, not rhythm, and produce no hit.
 pub const MAX_INTERVAL: Duration = Duration::from_secs(2);
@@ -113,20 +144,12 @@ pub struct Hit {
 
 impl Hit {
     fn new(at: Instant, interval_ms: f64, reference_ms: f64) -> Self {
-        let offset_ms = interval_ms - reference_ms;
-        let share = offset_ms.abs() / reference_ms;
-        let zone = if share <= PERFECT_SHARE {
-            HitZone::Perfect
-        } else if share <= ACCEPTABLE_SHARE {
-            HitZone::Acceptable
-        } else {
-            HitZone::OffBeat
-        };
+        let position = track_position(interval_ms / reference_ms);
         Self {
             at,
-            offset_ms,
-            position: (offset_ms / (TRACK_SHARE * reference_ms)).clamp(-1.0, 1.0),
-            zone,
+            offset_ms: interval_ms - reference_ms,
+            position: position.clamp(-1.0, 1.0),
+            zone: zone_at(position),
         }
     }
 }
@@ -313,15 +336,27 @@ mod tests {
     #[test]
     fn cadence_compares_each_interval_with_the_target() {
         let start = Instant::now();
-        let hits = hits(&times(start, &[200, 250, 150]), &inputs!["abcd"], HitReference::cadence(60.0));
-        assert_eq!(offsets(&hits), vec![0.0, 50.0, -50.0]);
+        let hits = hits(&times(start, &[200, 240, 170, 150]), &inputs!["abcde"], HitReference::cadence(60.0));
+        assert_eq!(offsets(&hits), vec![0.0, 40.0, -30.0, -50.0]);
+        // 240 ms is 1.2 times slower, 170 ms 1.18 times faster, 150 ms 1.33 times faster.
         assert_eq!(
             hits.iter().map(|hit| hit.zone).collect::<Vec<_>>(),
-            vec![HitZone::Perfect, HitZone::Acceptable, HitZone::Acceptable]
+            vec![HitZone::Perfect, HitZone::Acceptable, HitZone::Acceptable, HitZone::OffBeat]
         );
-        // 60 ms of a 200 ms target is half the track's half-width (120 ms).
-        let late = super::hits(&times(start, &[260]), &inputs!["ab"], HitReference::cadence(60.0));
-        assert!((late[0].position - 0.5).abs() < 1e-9, "{}", late[0].position);
+        // The track is logarithmic: half speed (400 ms) is the late edge, double speed (100 ms)
+        // the early one, and √2 times slower (283 ms) halfway out.
+        let at = |gap| super::hits(&times(start, &[gap]), &inputs!["ab"], HitReference::cadence(60.0))[0].position;
+        assert_eq!(at(400), 1.0);
+        assert_eq!(at(100), -1.0);
+        assert!((at(283) - 0.5).abs() < 0.01, "{}", at(283));
+    }
+
+    #[test]
+    fn zones_are_the_same_factor_faster_or_slower() {
+        assert!((zone_end(HitZone::Perfect) - 0.170).abs() < 0.001);
+        assert!((zone_end(HitZone::Acceptable) - 0.322).abs() < 0.001);
+        assert_eq!(zone_at(track_position(1.0 / 1.2)), zone_at(track_position(1.2)));
+        assert_eq!(zone_at(track_position(1.2)), HitZone::Acceptable);
     }
 
     #[test]
@@ -347,18 +382,18 @@ mod tests {
     fn drift_averages_recent_hits() {
         let start = Instant::now();
         assert_eq!(drift(&[]), None);
-        let mut gaps = vec![340; 20];
+        let mut gaps = vec![450; 20];
         gaps.extend([60; DRIFT_HITS]);
         let inputs = vec![Input::Character('a'); gaps.len() + 1];
         let hits = hits(&times(start, &gaps), &inputs, HitReference::cadence(60.0));
-        // Only the last DRIFT_HITS (all 140 ms early, past the early edge) count.
+        // Only the last DRIFT_HITS (all 140 ms early, past double speed) count.
         let recent = drift(&hits).unwrap();
         assert_eq!(recent.position, -1.0);
         assert_eq!(recent.offset_ms.round(), -140.0);
-        // The average counts all: 20 at +140 ms (past the late edge), 12 at -140 ms.
+        // The average counts all: 20 at +250 ms (past half speed), 12 at -140 ms.
         let all = average(&hits).unwrap();
         assert_eq!(all.position, (20.0 - 12.0) / 32.0);
-        assert_eq!(all.offset_ms.round(), 35.0);
+        assert_eq!(all.offset_ms.round(), 104.0);
     }
 
     fn hit_at(position: f64, offset_ms: f64) -> Hit {
@@ -412,11 +447,10 @@ mod tests {
 
     #[test]
     fn edge_labels_in_ms_for_cadence_and_share_for_core() {
-        assert_eq!(HitReference::cadence(60.0).edge_ms(), Some(120.0));
         assert_eq!(
             HitReference::cadence(60.0).edge_labels(),
-            ("-120ms".to_owned(), "+120ms".to_owned())
+            ("-100ms".to_owned(), "+200ms".to_owned())
         );
-        assert_eq!(HitReference::Core.edge_labels(), ("-60%".to_owned(), "+60%".to_owned()));
+        assert_eq!(HitReference::Core.edge_labels(), ("-50%".to_owned(), "+100%".to_owned()));
     }
 }

@@ -178,7 +178,7 @@ mod tests {
         let text = rows.iter().position(|row| row.trim() == "abc").unwrap();
         assert_eq!(rows[text + 1].trim(), "");
         assert!(rows[text + 4].contains('┼'));
-        assert_eq!(rows[text + 5].trim(), "-60%               0ms               +60%");
+        assert_eq!(rows[text + 5].trim(), "-50%               0ms              +100%");
     }
 
     #[test]
