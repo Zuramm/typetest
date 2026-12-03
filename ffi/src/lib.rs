@@ -455,9 +455,9 @@ impl Session {
 
     /// `None` before the first keystroke, when there is nothing to measure (like the CLI and
     /// TUI, which print no result then).
-    /// Seconds from the first to the last keystroke so far.
+    /// Seconds from the first to the last keystroke so far, without pauses over 2 s.
     pub fn typed_seconds(&self) -> f64 {
-        logic::test_duration(self.lock().runner().timestamps()).as_secs_f64()
+        logic::typing_time(self.lock().runner().timestamps()).as_secs_f64()
     }
 
     /// Each keystroke's time in ms since the first one, deletes included, for the plot of
