@@ -36,7 +36,7 @@ pub use metrics::{
     clock, consistency_score, consistency_sigma, cpm, cpm_from_timestamps, test_duration, wpm,
     kogasa, rhythm_gaps, wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,
 };
-pub use pace::{pace_grapheme, pace_position, PaceCaret};
+pub use pace::{pace_caret, pace_position, PaceCaret};
 pub use runner::{
     require_word_list, word_lines, RequirementError, TestMetrics, TestOutcome, TestRequirements, TestRunner,
     WordListError,

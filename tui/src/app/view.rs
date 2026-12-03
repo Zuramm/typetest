@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ratatui::Frame;
 
-use logic::{build_display, drift, hits, pace_grapheme};
+use logic::{build_display, drift, hits, pace_caret};
 
 use super::display::{cursor_position, grapheme_cell, lines_for_wrap, PACE_STYLE};
 use super::hit_bar;
@@ -65,8 +65,8 @@ pub fn view(frame: &mut Frame, model: &Model, now: Instant) {
     // Terminal cells can't show a fraction, so the pace caret steps a whole grapheme at a time.
     let pace = model
         .pace_wpm()
-        .and_then(|wpm| pace_grapheme(model.runner(), wpm, now))
-        .and_then(|position| grapheme_cell(&parts, width, parts.shown_index(position as usize)));
+        .and_then(|wpm| pace_caret(model.runner(), &parts, wpm, now))
+        .and_then(|position| grapheme_cell(&parts, width, position as usize));
     if let Some((col, row)) = pace {
         if row < text_area.height {
             let position = Position::new(text_area.x + col, text_area.y + row);
