@@ -38,10 +38,11 @@ impl Model {
         self
     }
 
-    /// `typed / limit` as `m:ss / m:ss`, counting this test up to its last keystroke.
+    /// `typed / limit` as `m:ss / m:ss`, counting this test up to its last keystroke and
+    /// leaving out pauses over 2 s.
     pub fn timer_text(&self) -> Option<String> {
         let timer = self.timer?;
-        let typed = timer.typed_before + logic::test_duration(self.runner().timestamps()).as_secs_f64();
+        let typed = timer.typed_before + logic::typing_time(self.runner().timestamps()).as_secs_f64();
         Some(format!("{} / {}", logic::clock(typed), logic::clock(timer.limit_minutes * 60.0)))
     }
 

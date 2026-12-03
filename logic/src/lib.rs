@@ -33,7 +33,7 @@ pub use input_policy::{
 pub use language::{choose_layout, KeyboardLayout, LanguageTag, LayoutChoice};
 pub use metadata::{split_header, HeaderError, HeaderMode, TestMetadata};
 pub use metrics::{
-    clock, consistency_score, consistency_sigma, cpm, cpm_from_timestamps, test_duration, wpm,
+    clock, consistency_score, consistency_sigma, cpm, cpm_from_timestamps, test_duration, typing_time, wpm,
     kogasa, rhythm_gaps, wpm_from_cpm, wpm_from_timestamps, InputErrorCounts,
 };
 pub use pace::{pace_caret, pace_position, PaceCaret};

@@ -20,14 +20,15 @@
 //!
 //! - `run{text = ..., title, language, source, rules = {...}, requirements = {...},
 //!   pace_caret, hit_error_bar, standardize_typography, retry}` runs one test and returns
-//!   `{outcome = "done" | "failed", wpm, accuracy, consistency, duration, met_requirements,
-//!   attempts}` (accuracy and consistency in percent, duration in seconds). Pass the tests of
+//!   `{outcome = "done" | "failed", wpm, accuracy, consistency, duration, typing_time,
+//!   met_requirements, attempts}` (accuracy and consistency in percent, duration and
+//!   typing_time in seconds; typing_time leaves out pauses over 2 s). Pass the tests of
 //!   a suite as they are (fields may be added), so the title shows the position in the suite
 //!   and history records it. Fields left out come from the run's settings; `rules` and
 //!   `requirements` take the keys of `[input]` and `[requirements]`. With `retry = true` the
 //!   same test repeats until it meets its requirements (`retry = 3`: at most three attempts).
 //!   Only drills can run tests.
-//! - `typed_minutes()` is the typing time of this run so far, and `timer` the run's time limit
+//! - `typed_minutes()` is the typing time of this run so far (pauses over 2 s left out), and `timer` the run's time limit
 //!   in minutes (nil without one, see [`Run::set_timer`]): the run ends after the test that
 //!   reaches it, whatever the drill would do next.
 //! - `status(text)` sets the title of the following tests that don't have their own.
@@ -114,6 +115,8 @@ pub struct TestResult {
     pub consistency: f64,
     /// Seconds from the first to the last keystroke.
     pub duration: f64,
+    /// Seconds spent typing: `duration` without pauses over 2 s. The timer counts these.
+    pub typing_time: f64,
     pub met_requirements: bool,
 }
 
@@ -126,6 +129,7 @@ impl TestResult {
                 accuracy: 0.0,
                 consistency: 0.0,
                 duration: 0.0,
+                typing_time: 0.0,
                 met_requirements: false,
             };
         }
@@ -136,6 +140,7 @@ impl TestResult {
             accuracy: metrics.accuracy * 100.0,
             consistency: metrics.consistency,
             duration: logic::test_duration(runner.timestamps()).as_secs_f64(),
+            typing_time: logic::typing_time(runner.timestamps()).as_secs_f64(),
             met_requirements: outcome == Outcome::Done && metrics.check(requirements).is_ok(),
         }
     }
@@ -315,7 +320,8 @@ pub struct Run {
     source_language: Option<String>,
     /// The run's time limit in minutes: it ends once this much is typed.
     timer: Option<f64>,
-    /// Typing time of this run so far, in seconds (first to last keystroke of each test).
+    /// Typing time of this run so far, in seconds (first to last keystroke of each test,
+    /// without pauses over 2 s).
     typed_seconds: Arc<Mutex<f64>>,
     cwd: PathBuf,
     lua: Lua,
@@ -488,7 +494,7 @@ impl Run {
     }
 
     /// Typing time of the finished tests of this run, in seconds (first to last keystroke of
-    /// each), to show next to the timer.
+    /// each, without pauses over 2 s), to show next to the timer.
     pub fn typed_seconds(&self) -> f64 {
         *self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -536,7 +542,7 @@ impl Run {
         };
         if let Some(result) = &result {
             let mut typed = self.typed_seconds.lock().unwrap_or_else(|e| e.into_inner());
-            *typed += result.duration;
+            *typed += result.typing_time;
             if self.timer.is_some_and(|minutes| *typed >= minutes * 60.0) {
                 return Ok(Step::Finished);
             }
@@ -969,6 +975,7 @@ script = "script.lua"
             accuracy: 100.0,
             consistency: 80.0,
             duration,
+            typing_time: duration,
             met_requirements: met,
         }
     }
@@ -1209,7 +1216,7 @@ script = "script.lua"
     fn result_from_runner() {
         use std::time::Instant;
 
-        let mut runner = TestRunner::new("ab");
+        let mut runner = TestRunner::new("abc");
         let requirements = TestRequirements {
             min_wpm: 0.0,
             min_accuracy: 100.0,
@@ -1219,9 +1226,10 @@ script = "script.lua"
         let start = Instant::now();
         runner.push(logic::Input::Character('a'), start);
         runner.push(logic::Input::Character('b'), start + std::time::Duration::from_millis(200));
+        runner.push(logic::Input::Character('c'), start + std::time::Duration::from_millis(3200));
         let result = TestResult::new(&runner, Outcome::Done, &requirements);
         assert_eq!(result.accuracy, 100.0);
-        assert_eq!(result.duration, 0.2);
+        assert_eq!((result.duration, result.typing_time), (3.2, 0.2));
         assert!(result.met_requirements);
     }
 }

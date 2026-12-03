@@ -115,7 +115,7 @@ Flags override the profile, and `--help` lists the library. `--profile` takes a 
 digits turned into `-` (the full name works too). History records the source, generator,
 drill, profile and suite of every test, and a drill's saved state is kept under the profile's
 id. `--timer 15` ends the run after the test in which 15 minutes of typing (first to last
-keystroke of each test) are reached, whatever the drill would do next. Esc ends it any time.
+keystroke of each test, without pauses over 2 s) are reached, whatever the drill would do next. Esc ends it any time.
 
 Without a drill, each suite runs from top to bottom, every test repeated until it meets its
 requirements, and then the next suite is generated.
