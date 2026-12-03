@@ -2,8 +2,10 @@ use crate::correction::{current_word_has_errors, current_word_is_empty, word_dis
 use crate::input_policy::{
     map_backspace, map_delete_word, map_key, CorrectionMode, InputRules, KeyAction, TypingState,
 };
+use crate::input::Input;
 use crate::runner::TestRunner;
 use crate::text::{grapheme_count, is_whitespace_char};
+use std::time::Instant;
 
 /// A keystroke after the frontend has mapped its own key events. Canceling is left to the
 /// frontend, since it ends the test without touching the typed input.
@@ -51,6 +53,13 @@ impl TypingSession {
     }
 
     pub fn key(&mut self, key: Keystroke) -> Step {
+        self.key_at(key, Instant::now())
+    }
+
+    /// [`Self::key`] for a key pressed at `at`, e.g. the time the system gave the key event:
+    /// frontends handle keys in step with the display, so the time they get to one is late by
+    /// up to a frame and keystroke gaps would come out in whole frames.
+    pub fn key_at(&mut self, key: Keystroke, at: Instant) -> Step {
         let state = TypingState {
             expected: self.runner.expected(),
             inputs: self.runner.inputs(),
@@ -77,19 +86,19 @@ impl TypingSession {
             (KeyAction::Ignore, _) => return Step::Unchanged,
             // A mistyped character is still recorded before its word is wiped.
             (KeyAction::DeleteWord, Keystroke::Char(c)) => {
-                self.runner.character(c);
-                self.runner.delete_word(delete_word);
+                self.runner.push(Input::Character(c), at);
+                self.runner.push(Input::DeleteWord(delete_word), at);
             }
-            (KeyAction::DeleteWord, Keystroke::Backspace) => self.runner.delete_word(delete_word),
+            (KeyAction::DeleteWord, Keystroke::Backspace) => self.runner.push(Input::DeleteWord(delete_word), at),
             (KeyAction::DeleteWord, Keystroke::DeleteWord) => return Step::Unchanged,
             (KeyAction::Reject, Keystroke::Char(c)) => {
-                self.runner.character(c);
-                self.runner.delete_letter();
+                self.runner.push(Input::Character(c), at);
+                self.runner.push(Input::DeleteLetter, at);
             }
             (KeyAction::Reject, _) => return Step::Unchanged,
-            (KeyAction::Accept, Keystroke::Char(c)) => self.runner.character(c),
-            (KeyAction::Accept, Keystroke::Backspace) => self.runner.delete_letter(),
-            (KeyAction::Accept, Keystroke::DeleteWord) => self.runner.delete_word(delete_word),
+            (KeyAction::Accept, Keystroke::Char(c)) => self.runner.push(Input::Character(c), at),
+            (KeyAction::Accept, Keystroke::Backspace) => self.runner.push(Input::DeleteLetter, at),
+            (KeyAction::Accept, Keystroke::DeleteWord) => self.runner.push(Input::DeleteWord(delete_word), at),
         }
 
         // A wrong last word doesn't end the test, so it can still be corrected; whitespace
@@ -133,6 +142,16 @@ mod tests {
     use crate::input::{DeleteWord, DeleteWordMode, Input};
     use crate::input_policy::{Difficulty, StopOnError};
     use crate::inputs;
+
+    #[test]
+    fn key_at_records_the_given_times() {
+        let mut session = TypingSession::new("ab", InputRules::default());
+        let start = Instant::now();
+        let times = [start, start + std::time::Duration::from_micros(150_250)];
+        session.key_at(Keystroke::Char('a'), times[0]);
+        assert_eq!(session.key_at(Keystroke::Char('b'), times[1]), Step::Done);
+        assert_eq!(session.runner().timestamps(), times);
+    }
 
     fn session(expected: &str, rules: InputRules) -> TypingSession {
         TypingSession::new(expected, rules)
