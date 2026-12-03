@@ -1,12 +1,16 @@
-//! The pace caret: a second caret moving through the text at a target speed, so you can see
-//! whether you are ahead of or behind it.
+//! The pace caret: a second caret moving through the text at a target speed. It restarts at
+//! every keystroke, so it shows when the next key is due the way the hit error bar and the
+//! consistency measure it: one interval at the target speed after the last key.
 
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::display::DisplayParts;
+use crate::input::Input;
 use crate::runner::{TestRequirements, TestRunner};
 use crate::text::grapheme_count;
+use crate::timing::MAX_INTERVAL;
 
 /// Which speed the pace caret moves at. In `config.toml`:
 /// `pace_caret = "off"`, `"requirement"` (the `min_wpm` requirement) or a wpm number.
@@ -85,14 +89,23 @@ pub fn pace_position(elapsed: Duration, wpm: f64) -> f64 {
     elapsed.as_secs_f64() * wpm * 5.0 / 60.0
 }
 
-/// The pace caret's grapheme position in the test at `now`. `None` before the first keystroke,
-/// which starts the pace like it starts the test's clock, and again once it reaches the end of
-/// the text, so the caret vanishes there.
-pub fn pace_grapheme(runner: &TestRunner, wpm: f64, now: Instant) -> Option<f64> {
-    let start = *runner.timestamps().first()?;
-    let end = grapheme_count(runner.expected()) as f64;
-    let position = pace_position(now.saturating_duration_since(start), wpm);
-    (position < end).then_some(position)
+/// The pace caret's grapheme position in the shown text (`parts.text`) at `now`. It starts on
+/// the character typed last and reaches the next one when that key is due, so the moment it
+/// gets there is the moment to hit it; then it moves on at the same speed.
+///
+/// `None` where the next interval won't count anyway: before the first keystroke, after a
+/// deletion (until the next character, where it starts over), once the last key is a pause
+/// ago ([`MAX_INTERVAL`]), and past the end of the text.
+pub fn pace_caret(runner: &TestRunner, parts: &DisplayParts, wpm: f64, now: Instant) -> Option<f64> {
+    let (Some(Input::Character(_)), Some(&last)) = (runner.inputs().last(), runner.timestamps().last()) else {
+        return None;
+    };
+    let since = now.saturating_duration_since(last);
+    if since > MAX_INTERVAL {
+        return None;
+    }
+    let position = parts.cursor_grapheme.saturating_sub(1) as f64 + pace_position(since, wpm);
+    (position < grapheme_count(&parts.text) as f64).then_some(position)
 }
 
 #[cfg(test)]
@@ -130,19 +143,64 @@ mod tests {
         assert_eq!(pace_position(Duration::from_millis(100), 60.0), 0.5);
     }
 
+    fn caret(runner: &TestRunner, now: Instant) -> Option<f64> {
+        let parts = crate::build_display(runner.expected(), runner.inputs(), runner.correction_mode());
+        pace_caret(runner, &parts, 60.0, now)
+    }
+
+    fn at(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
     #[test]
-    fn starts_at_first_keystroke_and_vanishes_at_end() {
+    fn restarts_at_every_keystroke() {
         let mut runner = TestRunner::new("abcdef");
-        assert_eq!(pace_grapheme(&runner, 60.0, Instant::now()), None);
+        assert_eq!(caret(&runner, Instant::now()), None);
 
         let start = Instant::now();
-        runner.push(crate::input::Input::Character('a'), start);
-        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_millis(400)), Some(2.0));
-        // 60 wpm is 5 graphemes a second: on the last one at 1 s, past the end at 1.2 s.
-        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_secs(1)), Some(5.0));
-        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_millis(1200)), None);
-        assert_eq!(pace_grapheme(&runner, 60.0, start + Duration::from_secs(10)), None);
-        // A `now` before the first keystroke (clock skew between callers) is the start.
-        assert_eq!(pace_grapheme(&runner, 60.0, start - Duration::from_secs(1)), Some(0.0));
+        // 60 wpm: one character every 200 ms. On the typed `a`, at `b` when it is due.
+        runner.push(Input::Character('a'), start);
+        assert_eq!(caret(&runner, start), Some(0.0));
+        assert_eq!(caret(&runner, at(start, 200)), Some(1.0));
+        // `b` 300 ms later: the caret jumps back onto it and `c` is due 200 ms after that.
+        runner.push(Input::Character('b'), at(start, 300));
+        assert_eq!(caret(&runner, at(start, 300)), Some(1.0));
+        assert_eq!(caret(&runner, at(start, 500)), Some(2.0));
+        // A `now` before the last keystroke (clock skew between callers) is that keystroke.
+        assert_eq!(caret(&runner, at(start, 100)), Some(1.0));
+    }
+
+    #[test]
+    fn a_wrong_key_restarts_it_like_any_other() {
+        let mut runner = TestRunner::new("abcdef");
+        let start = Instant::now();
+        runner.push(Input::Character('a'), start);
+        runner.push(Input::Character('x'), at(start, 200));
+        assert_eq!(caret(&runner, at(start, 400)), Some(2.0));
+    }
+
+    #[test]
+    fn hides_after_a_deletion_and_a_pause() {
+        let mut runner = TestRunner::new("abcdefghijklmnopqrstuvwxyz");
+        let start = Instant::now();
+        runner.push(Input::Character('a'), start);
+        runner.push(Input::Character('x'), at(start, 200));
+        runner.push(Input::DeleteLetter, at(start, 400));
+        assert_eq!(caret(&runner, at(start, 500)), None);
+        // The next character starts it over there.
+        runner.push(Input::Character('b'), at(start, 900));
+        assert_eq!(caret(&runner, at(start, 1000)), Some(1.5));
+        // Moving on until the last key is a pause ago.
+        assert_eq!(caret(&runner, at(start, 900 + 1900)), Some(10.5));
+        assert_eq!(caret(&runner, at(start, 900 + 2001)), None);
+    }
+
+    #[test]
+    fn vanishes_past_the_end() {
+        let mut runner = TestRunner::new("abc");
+        let start = Instant::now();
+        runner.push(Input::Character('a'), start);
+        assert_eq!(caret(&runner, at(start, 400)), Some(2.0));
+        assert_eq!(caret(&runner, at(start, 600)), None);
     }
 }
