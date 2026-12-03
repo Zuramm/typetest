@@ -426,19 +426,20 @@ final class TypingModel {
         return session.pace(wpm: paceWpm)
     }
 
-    func type(_ text: String) {
+    /// `pressedAgo`: seconds since the key was pressed, from its event.
+    func type(_ text: String, pressedAgo: TimeInterval) {
         guard let session, screen == .test, state == .typing else { return }
-        apply(session.keyChar(text: text), session)
+        apply(session.keyChar(text: text, pressedAgo: pressedAgo), session)
     }
 
-    func backspace() {
+    func backspace(pressedAgo: TimeInterval) {
         guard let session, screen == .test, state == .typing else { return }
-        apply(session.backspace(), session)
+        apply(session.backspace(pressedAgo: pressedAgo), session)
     }
 
-    func deleteWord() {
+    func deleteWord(pressedAgo: TimeInterval) {
         guard let session, screen == .test, state == .typing else { return }
-        apply(session.deleteWord(), session)
+        apply(session.deleteWord(pressedAgo: pressedAgo), session)
     }
 
     private func updateTimer(_ session: Session) {

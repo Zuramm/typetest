@@ -12,7 +12,7 @@ fn main() {
     for (i, c) in text.chars().enumerate() {
         let typed = if i % 37 == 5 { 'x' } else { c };
         let t = Instant::now();
-        session.key_char(typed.to_string());
+        session.key_char(typed.to_string(), 0.0);
         key += t.elapsed().as_secs_f64();
         let t = Instant::now();
         session.display();

@@ -7,9 +7,9 @@ struct TypingView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TypingNSView {
         let view = TypingNSView()
-        view.onInsert = { model.type($0) }
-        view.onBackspace = { model.backspace() }
-        view.onDeleteWord = { model.deleteWord() }
+        view.onInsert = { model.type($0, pressedAgo: $1) }
+        view.onBackspace = { model.backspace(pressedAgo: $0) }
+        view.onDeleteWord = { model.deleteWord(pressedAgo: $0) }
         view.onReturn = { model.next() }
         view.onEscape = { model.escape() }
         view.pace = { model.pace() }

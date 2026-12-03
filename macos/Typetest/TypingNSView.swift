@@ -6,9 +6,10 @@ import AppKit
 /// dead keys and IME composition arrive as marked text and are committed via `insertText`, which
 /// is the only thing forwarded as typed characters.
 final class TypingNSView: NSView, NSTextInputClient {
-    var onInsert: (String) -> Void = { _ in }
-    var onBackspace: () -> Void = {}
-    var onDeleteWord: () -> Void = {}
+    /// Each gets how many seconds ago its key was pressed.
+    var onInsert: (String, TimeInterval) -> Void = { _, _ in }
+    var onBackspace: (TimeInterval) -> Void = { _ in }
+    var onDeleteWord: (TimeInterval) -> Void = { _ in }
     var onReturn: () -> Void = {}
     var onEscape: () -> Void = {}
     /// Current pace caret position, polled every frame; `nil` hides it.
@@ -142,18 +143,26 @@ final class TypingNSView: NSView, NSTextInputClient {
         // Ctrl-W, as in the terminal frontends; it has no standard AppKit binding to delete a word.
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
            event.charactersIgnoringModifiers == "w" {
-            if isAcceptingInput { onDeleteWord() }
+            if isAcceptingInput { onDeleteWord(pressedAgo) }
             return
         }
         interpretKeyEvents([event])
     }
 
+    /// How long ago the key being handled was pressed, from the time the system stamped on its
+    /// event. Keys are handled in step with the display, so the time they are handled at would
+    /// make every gap between keys a whole number of frames.
+    private var pressedAgo: TimeInterval {
+        guard let event = NSApp.currentEvent, event.type == .keyDown else { return 0 }
+        return max(0, ProcessInfo.processInfo.systemUptime - event.timestamp)
+    }
+
     override func doCommand(by selector: Selector) {
         switch selector {
         case #selector(deleteBackward(_:)):
-            if isAcceptingInput { onBackspace() }
+            if isAcceptingInput { onBackspace(pressedAgo) }
         case #selector(deleteWordBackward(_:)):
-            if isAcceptingInput { onDeleteWord() }
+            if isAcceptingInput { onDeleteWord(pressedAgo) }
         case #selector(cancelOperation(_:)):
             onEscape()
         case #selector(insertNewline(_:)):
@@ -172,7 +181,7 @@ final class TypingNSView: NSView, NSTextInputClient {
         let text = Self.plainString(string)
         markedText = ""
         if isAcceptingInput, !text.isEmpty {
-            onInsert(text)
+            onInsert(text, pressedAgo)
         }
         rebuildText()
     }

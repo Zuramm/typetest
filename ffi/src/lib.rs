@@ -323,6 +323,17 @@ pub struct Session {
     inner: Mutex<TypingSession>,
 }
 
+/// The time a key was pressed `ago` seconds before now; now for anything but a positive
+/// number.
+fn pressed_at(ago: f64) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    if ago.is_finite() && ago > 0.0 {
+        now.checked_sub(std::time::Duration::from_secs_f64(ago)).unwrap_or(now)
+    } else {
+        now
+    }
+}
+
 #[uniffi::export]
 impl Session {
     #[uniffi::constructor]
@@ -333,12 +344,14 @@ impl Session {
     }
 
     /// Feeds every character of `text` (one keystroke may commit several, e.g. from an input
-    /// method), stopping early once the test is done or failed.
-    pub fn key_char(&self, text: String) -> Step {
+    /// method), stopping early once the test is done or failed. `pressed_ago` is how many
+    /// seconds ago the key was pressed, from the key event's time stamp (0 for now).
+    pub fn key_char(&self, text: String, pressed_ago: f64) -> Step {
+        let at = pressed_at(pressed_ago);
         let mut session = self.lock();
         let mut step = logic::Step::Unchanged;
         for c in text.chars() {
-            match session.key(Keystroke::Char(c)) {
+            match session.key_at(Keystroke::Char(c), at) {
                 logic::Step::Unchanged => {}
                 s @ (logic::Step::Done | logic::Step::Failed) => return s.into(),
                 s => step = s,
@@ -347,12 +360,12 @@ impl Session {
         step.into()
     }
 
-    pub fn backspace(&self) -> Step {
-        self.lock().key(Keystroke::Backspace).into()
+    pub fn backspace(&self, pressed_ago: f64) -> Step {
+        self.lock().key_at(Keystroke::Backspace, pressed_at(pressed_ago)).into()
     }
 
-    pub fn delete_word(&self) -> Step {
-        self.lock().key(Keystroke::DeleteWord).into()
+    pub fn delete_word(&self, pressed_ago: f64) -> Step {
+        self.lock().key_at(Keystroke::DeleteWord, pressed_at(pressed_ago)).into()
     }
 
     pub fn display(&self) -> Display {
@@ -567,8 +580,8 @@ mod tests {
     #[test]
     fn session_tracks_runs_and_cursor() {
         let session = Session::new("äb c".into());
-        assert_eq!(session.key_char("ä".into()), Step::Changed);
-        assert_eq!(session.key_char("x".into()), Step::Changed);
+        assert_eq!(session.key_char("ä".into(), 0.0), Step::Changed);
+        assert_eq!(session.key_char("x".into(), 0.0), Step::Changed);
         let display = session.display();
         assert_eq!(
             display.runs,
@@ -580,7 +593,7 @@ mod tests {
         );
         assert_eq!(display.cursor_utf16, 2);
 
-        assert_eq!(session.backspace(), Step::Changed);
+        assert_eq!(session.backspace(0.0), Step::Changed);
         assert_eq!(session.display().cursor_utf16, 1);
     }
 
@@ -588,7 +601,7 @@ mod tests {
     fn pace_starts_with_first_keystroke() {
         let session = Session::new("äbc".into());
         assert_eq!(session.pace(60.0), None);
-        session.key_char("ä".into());
+        session.key_char("ä".into(), 0.0);
         let pace = session.pace(60.0).unwrap();
         // Right after the first keystroke the pace caret is still on the first grapheme.
         assert_eq!(pace.cursor_utf16, 0);
@@ -599,7 +612,9 @@ mod tests {
     fn hit_bar_has_recent_ticks_and_drift() {
         let session = Session::new("abcd".into());
         assert_eq!(session.hit_bar(HitReference::Core, 2000.0).ticks, vec![]);
-        session.key_char("abc".into());
+        for (c, ago) in [("a", 0.3), ("b", 0.2), ("c", 0.1)] {
+            session.key_char(c.into(), ago);
+        }
         // Core mode needs two intervals for the first tick.
         let bar = session.hit_bar(HitReference::Core, 2000.0);
         assert_eq!(bar.ticks.len(), 1);
@@ -612,7 +627,9 @@ mod tests {
     fn hit_summary_has_density_ticks_and_spread() {
         let session = Session::new("abcde".into());
         assert!(session.hit_summary(HitReference::Core, 50).density.is_empty());
-        session.key_char("abcd".into());
+        for (c, ago) in [("a", 0.4), ("b", 0.3), ("c", 0.2), ("d", 0.1)] {
+            session.key_char(c.into(), ago);
+        }
         let summary = session.hit_summary(HitReference::Core, 50);
         assert_eq!(summary.density.len(), 50);
         assert_eq!(summary.positions.len(), 2);
@@ -620,10 +637,20 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_timed_by_when_they_were_pressed() {
+        let session = Session::new("ab".into());
+        session.key_char("a".into(), 0.25);
+        session.key_char("b".into(), 0.0);
+        let timestamps = session.lock().runner().timestamps().to_vec();
+        let gap = (timestamps[1] - timestamps[0]).as_secs_f64();
+        assert!((0.24..0.26).contains(&gap), "gap {gap}");
+    }
+
+    #[test]
     fn key_char_feeds_every_character_and_stops_when_done() {
         let session = Session::new("ab".into());
         assert_eq!(session.metrics(), None);
-        assert_eq!(session.key_char("abc".into()), Step::Done);
+        assert_eq!(session.key_char("abc".into(), 0.0), Step::Done);
         assert_eq!(session.display().cursor_utf16, 2);
         assert_eq!(session.metrics().unwrap().accuracy, 1.0);
     }
