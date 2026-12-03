@@ -22,7 +22,8 @@ head -n 50 english-200.txt | typetest --min-wpm 40 --min-accuracy 100 random 20
 Consistency is how evenly the time per character holds: the standard deviation σ of the
 logarithms of the gaps between keystrokes, turned into a score from 100 (even) down to 0 by
 `kogasa(√(e^σ² − 1))` (Monkeytype's `kogasa`). Only gaps that end at a correctly typed
-character count, not those next to a deletion and none longer than 2 s.
+character count, not those next to a deletion, and only from 50 ms (shorter is two keys
+pressed almost together) to 2 s.
 
 By default typed text lines up with the test letter for letter, so a missed or extra letter
 shifts everything after it. With `--correction word` (or `correction = "word"` under `[input]`
