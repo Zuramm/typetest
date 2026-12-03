@@ -6,8 +6,7 @@
 use std::time::{Duration, Instant};
 
 use logic::{
-    average, bin, histogram, spread, Drift, Hit, HitReference, HitZone, ACCEPTABLE_SHARE,
-    HEATMAP_BINS, PERFECT_SHARE, TRACK_SHARE,
+    average, bin, histogram, spread, zone_end, Drift, Hit, HitReference, HitZone, HEATMAP_BINS,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -32,20 +31,13 @@ fn column(position: f64) -> u16 {
 /// Whether `column` is the last one of a zone (but not the track's edge).
 fn is_zone_end(column: u16) -> bool {
     let distance = (column as i32 - HALF).abs();
-    [PERFECT_SHARE, ACCEPTABLE_SHARE]
+    [HitZone::Perfect, HitZone::Acceptable]
         .iter()
-        .any(|share| distance == (share / TRACK_SHARE * HALF as f64).round() as i32)
+        .any(|&zone| distance == (zone_end(zone) * HALF as f64).round() as i32)
 }
 
 fn zone_at(column: u16) -> HitZone {
-    let share = (column as i32 - HALF).abs() as f64 / HALF as f64 * TRACK_SHARE;
-    if share <= PERFECT_SHARE {
-        HitZone::Perfect
-    } else if share <= ACCEPTABLE_SHARE {
-        HitZone::Acceptable
-    } else {
-        HitZone::OffBeat
-    }
+    logic::zone_at((column as i32 - HALF) as f64 / HALF as f64)
 }
 
 fn zone_rgb(zone: HitZone) -> (u8, u8, u8) {
@@ -290,9 +282,10 @@ mod tests {
         let rows = rows(&[], None, Instant::now());
         assert_eq!(rows[0].trim(), "");
         assert_eq!(rows[1].trim(), "");
-        // Zone ends at ±12.5% (4 columns from the middle) and ±25% (8 columns).
-        assert_eq!(rows[2], "────────────┴───┴───┼───┴───┴────────────");
-        assert_eq!(rows[3], "-120ms             0ms             +120ms");
+        // Zone ends at 1.125 times faster or slower (3 columns from the middle on the log
+        // track) and 1.25 times (6 columns); the edges are double and half speed.
+        assert_eq!(rows[2], "──────────────┴──┴──┼──┴──┴──────────────");
+        assert_eq!(rows[3], "-100ms             0ms             +200ms");
     }
 
     #[test]
@@ -305,10 +298,11 @@ mod tests {
     #[test]
     fn zones_widen_from_center() {
         assert_eq!(zone_at(20), HitZone::Perfect);
-        assert_eq!(zone_at(24), HitZone::Perfect);
-        assert_eq!(zone_at(25), HitZone::Acceptable);
-        assert_eq!(zone_at(28), HitZone::Acceptable);
-        assert_eq!(zone_at(29), HitZone::OffBeat);
+        assert_eq!(zone_at(23), HitZone::Perfect);
+        assert_eq!(zone_at(24), HitZone::Acceptable);
+        assert_eq!(zone_at(26), HitZone::Acceptable);
+        assert_eq!(zone_at(27), HitZone::OffBeat);
+        assert_eq!(zone_at(14), HitZone::Acceptable);
         assert_eq!(zone_at(0), HitZone::OffBeat);
     }
 
@@ -338,7 +332,7 @@ mod tests {
         assert_eq!(rows[4].find('├'), Some(13));
         assert_eq!(rows[4].chars().position(|c| c == '┤'), Some(27));
         assert!(rows[4].contains("σ 0ms"));
-        assert_eq!(rows[5], "-120ms             0ms             +120ms");
+        assert_eq!(rows[5], "-100ms             0ms             +200ms");
     }
 
     #[test]
