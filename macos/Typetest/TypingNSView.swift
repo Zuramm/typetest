@@ -344,6 +344,14 @@ final class TypingNSView: NSView, NSTextInputClient {
             NSBezierPath(roundedRect: tickRect, xRadius: 0.75, yRadius: 0.75).fill()
         }
 
+        // Where a key pressed now would land: the next keystroke leaves its tick here and the
+        // cursor starts over from the early edge.
+        if let sweep = currentHitBar?.sweep {
+            NSColor.labelColor.withAlphaComponent(0.85).setFill()
+            let cursor = NSRect(x: x(sweep) - 1.5, y: strip.minY - 3, width: 3, height: strip.height + 6)
+            NSBezierPath(roundedRect: cursor, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+
         drawPointer(over: strip, in: rect)
         drawEdgeLabels(under: strip, at: strip.maxY + 4)
     }

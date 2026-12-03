@@ -480,7 +480,7 @@ final class TypingModel {
         keystrokeTimes = session.keystrokeTimesMs()
         finalHitBar = hitReference.map { reference in
             let bar = session.hitBar(reference: reference, windowMs: 0)
-            return HitBar(ticks: [], drift: bar.average, average: bar.average)
+            return HitBar(ticks: [], drift: bar.average, average: bar.average, sweep: nil)
         }
         hitSummary = hitReference.map { session.hitSummary(reference: $0, samples: TypingNSView.heatmapSamples) }
         self.state = state

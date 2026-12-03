@@ -113,6 +113,8 @@ pub struct HitBar {
     pub drift: Option<Drift>,
     /// Mean of all ticks of the test, for the pointer once it is over.
     pub average: Option<Drift>,
+    /// The sweeping cursor: where a key pressed now would land, see [`logic::sweep`].
+    pub sweep: Option<f64>,
 }
 
 /// One standard deviation around the mean of a test's hits, see [`logic::Spread`].
@@ -428,6 +430,7 @@ impl Session {
             ticks,
             drift: logic::drift(&hits).map(Into::into),
             average: logic::average(&hits).map(Into::into),
+            sweep: logic::sweep(runner.timestamps(), runner.inputs(), reference.into(), now),
         }
     }
 
