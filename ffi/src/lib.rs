@@ -302,7 +302,7 @@ pub struct Display {
     pub cursor_utf16: u32,
 }
 
-/// Where the pace caret is, see [`logic::pace_grapheme`]: in front of the grapheme starting at
+/// Where the pace caret is, see [`logic::pace_caret`]: in front of the grapheme starting at
 /// `cursor_utf16`, plus `fraction` of the way through it.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct Pace {
@@ -391,18 +391,16 @@ impl Session {
         }
     }
 
-    /// The pace caret for a typist at `wpm`, now. `None` before the first keystroke.
+    /// The pace caret for a typist at `wpm`, now; see [`logic::pace_caret`] for when it hides.
     pub fn pace(&self, wpm: f64) -> Option<Pace> {
         let session = self.lock();
         let runner = session.runner();
-        let position = logic::pace_grapheme(runner, wpm, std::time::Instant::now())?;
         let parts = logic::build_display(runner.expected(), runner.inputs(), runner.correction_mode());
+        let position = logic::pace_caret(runner, &parts, wpm, std::time::Instant::now())?;
         let index = position.floor();
-        // Word by word, extra letters push the rest along, so map test position to shown one.
-        let shown = parts.shown_index(index as usize);
         let cursor_utf16: usize = logic::graphemes(&parts.text)
             .iter()
-            .take(shown)
+            .take(index as usize)
             .map(|g| g.encode_utf16().count())
             .sum();
         Some(Pace {
