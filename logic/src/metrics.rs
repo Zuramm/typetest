@@ -48,6 +48,15 @@ pub fn test_duration(timestamps: &[Instant]) -> Duration {
     }
 }
 
+/// Time spent typing: the gaps between keystrokes, leaving out pauses longer than 2 s.
+pub fn typing_time(timestamps: &[Instant]) -> Duration {
+    timestamps
+        .windows(2)
+        .map(|pair| pair[1].saturating_duration_since(pair[0]))
+        .filter(|gap| *gap <= LONGEST_GAP)
+        .sum()
+}
+
 pub fn cpm(number_of_inputs: usize, test_duration: Duration) -> f64 {
     number_of_inputs as f64 / (test_duration.as_secs_f64() / 60.0)
 }
@@ -266,6 +275,22 @@ mod tests {
                 timestamps![1000, 500, 2000, 1500],
                 5000
             ),
+        }
+    }
+
+    mod typing_time {
+        use super::*;
+
+        #[test]
+        fn leaves_out_pauses_over_two_seconds() {
+            let timestamps = timestamps![500, 2000, 2001, 300];
+            assert_eq!(typing_time(&timestamps), Duration::from_millis(2800));
+        }
+
+        #[test]
+        fn is_zero_without_gaps() {
+            assert_eq!(typing_time(&[]), Duration::ZERO);
+            assert_eq!(typing_time(&timestamps![]), Duration::ZERO);
         }
     }
 
