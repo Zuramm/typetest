@@ -923,10 +923,7 @@ mod tests {
             .iter()
             .map(|&ns| start + Duration::from_nanos(ns as u64))
             .collect();
-        assert_eq!(
-            logic::consistency_by_second(&restored).to_bits(),
-            logic::consistency_by_second(&timestamps).to_bits()
-        );
+        assert_eq!(restored, timestamps);
     }
 
     #[test]

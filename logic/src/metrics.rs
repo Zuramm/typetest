@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::input::InputKind;
+use crate::input::{Input, InputKind};
 
 #[derive(Default)]
 pub struct InputErrorCounts {
@@ -68,50 +68,54 @@ pub fn wpm_from_timestamps(timestamps: &[Instant]) -> f64 {
     wpm_from_cpm(cpm_from_timestamps(timestamps))
 }
 
-pub(crate) fn keypresses_each_second(timestamps: &[Instant]) -> Vec<usize> {
-    let mut iter = timestamps.iter();
-    if let Some(first) = iter.next() {
-        let mut history = Vec::<usize>::new();
-        let mut start = *first;
-        let mut count = 1;
+/// Gaps longer than this are pauses, not rhythm.
+const LONGEST_GAP: Duration = Duration::from_secs(2);
 
-        for &time in iter {
-            if time - start >= Duration::from_secs(1) {
-                history.push(count);
-                count = 1;
-                start = time;
-            } else {
-                count += 1;
+/// The gaps between keystrokes that show the typing rhythm: each one ends at a correctly typed
+/// character that doesn't directly follow a deletion, and is at most 2 s long.
+///
+/// `kinds` has one verdict per typed character in typing order, as given when it was typed
+/// (`TestRunner::correction` without the missed ones).
+pub fn rhythm_gaps(inputs: &[Input], timestamps: &[Instant], kinds: &[InputKind]) -> Vec<Duration> {
+    let mut verdicts = kinds.iter();
+    let mut gaps = Vec::new();
+    let mut previous: Option<(&Input, Instant)> = None;
+    for (input, &at) in inputs.iter().zip(timestamps) {
+        let correct = match input {
+            Input::Character(_) => verdicts.next() == Some(&InputKind::Correct),
+            Input::DeleteLetter | Input::DeleteWord(_) => false,
+        };
+        if let Some((before, then)) = previous {
+            let after_deletion = matches!(before, Input::DeleteLetter | Input::DeleteWord(_));
+            let gap = at - then;
+            if correct && !after_deletion && gap <= LONGEST_GAP {
+                gaps.push(gap);
             }
         }
-
-        history.push(count);
-
-        history
-    } else {
-        Vec::new()
+        previous = Some((input, at));
     }
+    gaps
 }
 
-pub fn consistency_score(raw: f64) -> f64 {
-    100.0 * (1.0 - (raw + raw.powi(3) / 3.0 + raw.powi(5) / 5.0).tanh())
+/// The standard deviation of the gaps' logarithms (population, divided by n): how much the
+/// time per character varies as a factor, so twice as slow weighs as much as twice as fast.
+/// NaN without gaps.
+pub fn consistency_sigma(gaps: &[Duration]) -> f64 {
+    let logs: Vec<f64> = gaps.iter().map(|gap| (gap.as_secs_f64() * 1000.0).ln()).collect();
+    let n = logs.len() as f64;
+    let mean = logs.iter().sum::<f64>() / n;
+    (logs.iter().map(|log| (log - mean).powi(2)).sum::<f64>() / n).sqrt()
 }
 
-pub fn consistency_by_second(timestamps: &[Instant]) -> f64 {
-    let mut history = keypresses_each_second(timestamps);
-    // The last count covers less than a second, where the test happened to end; counted as a
-    // whole second it looked like a slow one and made the score jump from test to test.
-    if history.len() > 1 {
-        history.pop();
-    }
-    let mean = (history.iter().sum::<usize>() as f64) / (history.len() as f64);
-    let standard_deviation = history
-        .iter()
-        .map(|&count| ((count as f64) - mean).powi(2))
-        .sum::<f64>()
-        / (history.len() as f64);
+/// Monkeytype's `kogasa`: a coefficient of variation as a score from 100 (even) down to 0.
+pub fn kogasa(cov: f64) -> f64 {
+    100.0 * (1.0 - (cov + cov.powi(3) / 3.0 + cov.powi(5) / 5.0).tanh())
+}
 
-    standard_deviation.sqrt() / mean
+/// The score for a [`consistency_sigma`]: the coefficient of variation of a log-normal
+/// distribution with that sigma, through [`kogasa`].
+pub fn consistency_score(sigma: f64) -> f64 {
+    kogasa(sigma.powi(2).exp_m1().sqrt())
 }
 
 #[cfg(test)]
@@ -352,85 +356,59 @@ mod tests {
         }
     }
 
-    mod consistency_by_second {
+    mod consistency {
         use super::*;
+        use crate::input::Input::{Character, DeleteLetter};
+        use crate::input::InputKind::{Additional, Correct, Incorrect};
 
-        macro_rules! test_cases {
-            ($($name:ident: (
-                $timestamps:expr,
-                $expected:expr
-            ),)*) => {
-                $(
-                    #[test]
-                    fn $name() {
-                        let timestamps: Vec<Instant> = $timestamps;
-                        let result = consistency_by_second(&timestamps);
-                        println!("keypresses: {:?}", keypresses_each_second(&timestamps));
-                        assert!((result - $expected).abs() < 0.01, "result is not as expected\n expected: {}\n   result: {}", $expected, result);
-                    }
-                )*
-            };
+        fn gaps_ms(inputs: &[Input], times_ms: &[u64], kinds: &[InputKind]) -> Vec<u128> {
+            let start = Instant::now();
+            let timestamps: Vec<Instant> = times_ms.iter().map(|&ms| start + Duration::from_millis(ms)).collect();
+            rhythm_gaps(inputs, &timestamps, kinds).iter().map(Duration::as_millis).collect()
         }
 
         #[test]
-        fn empty_timestamps() {
-            let timestamps: Vec<Instant> = vec![];
-            assert!(consistency_by_second(&timestamps).is_nan());
+        fn gaps_end_at_correct_characters() {
+            let inputs = [Character('a'), Character('x'), Character('c'), Character('d')];
+            let kinds = [Correct, Incorrect, Correct, Additional];
+            assert_eq!(gaps_ms(&inputs, &[0, 100, 250, 400], &kinds), [150]);
         }
 
-        test_cases! {
-            single_timestamp: (timestamps![], 0.0),
-            perfect_consistency: (timestamps![19 * 100], 0.0),
-            varying_speed: (timestamps![4 * 400, 800, 6 * 100], 0.2),
-            ignores_the_last_partial_second: (timestamps![9 * 100, 100, 9 * 100, 100, 100], 0.0),
-            two_seconds_equal_speed: (timestamps![3 * 100], 0.0),
-        }
-    }
-
-    mod keypresses_each_second {
-        use super::*;
-
-        macro_rules! test_cases {
-            ($($name:ident: (
-                $timestamps:expr,
-                $expected:expr
-            ),)*) => {
-                $(
-                    #[test]
-                    fn $name() {
-                        let timestamps = $timestamps;
-                        let result = keypresses_each_second(&timestamps);
-                        assert_eq!(result, $expected);
-                    }
-                )*
-            };
+        #[test]
+        fn deletions_and_the_key_after_them_have_no_gap() {
+            let inputs = [Character('a'), Character('x'), DeleteLetter, Character('b'), Character('c')];
+            let kinds = [Correct, Incorrect, Correct, Correct];
+            assert_eq!(gaps_ms(&inputs, &[0, 100, 300, 500, 650], &kinds), [150]);
         }
 
-        test_cases! {
-            empty_timestamps: (
-                vec![],
-                vec![]
-            ),
-            single_timestamp: (
-                timestamps![],
-                vec![1]
-            ),
-            two_timestamps_same_second: (
-                timestamps![500],
-                vec![2]
-            ),
-            two_timestamps_different_seconds: (
-                timestamps![1500],
-                vec![1, 1]
-            ),
-            multiple_seconds_with_varying_counts: (
-                timestamps![200, 200, 700, 200, 200, 200, 400],
-                vec![3, 4, 1]
-            ),
-            exactly_one_second_apart: (
-                timestamps![1000, 1000],
-                vec![1, 1, 1]
-            ),
+        #[test]
+        fn pauses_longer_than_two_seconds_are_left_out() {
+            let inputs = [Character('a'), Character('b'), Character('c')];
+            let kinds = [Correct, Correct, Correct];
+            assert_eq!(gaps_ms(&inputs, &[0, 2000, 4001], &kinds), [2000]);
+        }
+
+        #[test]
+        fn an_even_rhythm_scores_100() {
+            let gaps = [Duration::from_millis(150); 10];
+            assert!(consistency_sigma(&gaps) < 1e-12);
+            assert_eq!(consistency_score(0.0), 100.0);
+        }
+
+        #[test]
+        fn twice_as_slow_weighs_like_twice_as_fast() {
+            let slower = [100, 200, 100, 200].map(Duration::from_millis);
+            let faster = [100, 50, 100, 50].map(Duration::from_millis);
+            assert!((consistency_sigma(&slower) - consistency_sigma(&faster)).abs() < 1e-12);
+            assert!((consistency_sigma(&slower) - 2f64.ln() / 2.0).abs() < 1e-12);
+        }
+
+        #[test]
+        fn score_maps_sigma_through_the_log_normal_cov() {
+            // sigma 0.247 (session 2905): cov sqrt(e^(0.247^2) - 1) = 0.2508.
+            assert!((consistency_score(0.247) - 75.0).abs() < 0.2);
+            assert!(consistency_score(f64::NAN).is_nan());
+            assert!(consistency_sigma(&[]).is_nan());
         }
     }
 }

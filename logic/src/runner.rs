@@ -3,9 +3,8 @@ use std::time::Instant;
 use crate::correction::{correct_input_naive, correct_input_words_log, typed_positions};
 use crate::input_policy::CorrectionMode;
 use crate::input::{DeleteWord, Input};
-use crate::metrics::{
-    consistency_by_second, consistency_score, wpm_from_timestamps, InputErrorCounts,
-};
+use crate::input::InputKind;
+use crate::metrics::{consistency_score, consistency_sigma, rhythm_gaps, wpm_from_timestamps, InputErrorCounts};
 use crate::text::normalize;
 
 pub struct TestRunner {
@@ -85,7 +84,9 @@ impl TestRunner {
     pub fn metrics(&self) -> TestMetrics {
         let (_, kinds, _, _) = self.correction();
         let counts = InputErrorCounts::from(kinds.as_slice());
-        let consistency_raw = consistency_by_second(&self.timestamps);
+        // The verdicts of the typed characters in typing order, as `rhythm_gaps` takes them.
+        let typed: Vec<InputKind> = kinds.iter().copied().filter(|kind| *kind != InputKind::Missed).collect();
+        let consistency_raw = consistency_sigma(&rhythm_gaps(&self.inputs, &self.timestamps, &typed));
 
         TestMetrics {
             wpm: wpm_from_timestamps(&self.timestamps),
