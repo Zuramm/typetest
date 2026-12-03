@@ -64,12 +64,26 @@ pub struct TextSection {
     pub standardize_typography: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct DisplaySection {
     #[serde(default)]
     pub pace_caret: PaceCaret,
+    /// The pace caret glides through each character (`true`), or jumps to the next one at the
+    /// moment it is due, so the jump says when to hit it (`false`). The terminal always jumps.
+    #[serde(default = "default_true")]
+    pub smooth_pace_caret: bool,
     #[serde(default)]
     pub hit_error_bar: HitErrorBar,
+}
+
+impl Default for DisplaySection {
+    fn default() -> Self {
+        Self {
+            pace_caret: PaceCaret::default(),
+            smooth_pace_caret: true,
+            hit_error_bar: HitErrorBar::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -338,6 +352,15 @@ mod tests {
             std::process::id(),
             n
         ))
+    }
+
+    #[test]
+    fn pace_caret_is_smooth_unless_turned_off() {
+        assert!(SettingsToml::default().display.smooth_pace_caret);
+        let settings: SettingsToml = toml::from_str("[display]\npace_caret = 60\n").unwrap();
+        assert!(settings.display.smooth_pace_caret);
+        let settings: SettingsToml = toml::from_str("[display]\nsmooth_pace_caret = false\n").unwrap();
+        assert!(!settings.display.smooth_pace_caret);
     }
 
     #[test]
