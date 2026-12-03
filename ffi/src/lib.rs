@@ -178,6 +178,8 @@ pub struct AppSettings {
     pub pace_wpm: Option<f64>,
     /// The hit error bar's reference; `None` when it is off.
     pub hit_reference: Option<HitReference>,
+    /// Whether the pace caret glides or jumps, see [`logic::DisplaySection::smooth_pace_caret`].
+    pub smooth_pace_caret: bool,
 }
 
 /// Loads the default `config.toml`; defaults when there is none.
@@ -193,6 +195,7 @@ pub fn load_settings() -> Result<AppSettings, FfiError> {
     Ok(AppSettings {
         pace_wpm: settings.pace_wpm(),
         hit_reference: settings.hit_reference().map(Into::into),
+        smooth_pace_caret: settings.display.smooth_pace_caret,
     })
 }
 

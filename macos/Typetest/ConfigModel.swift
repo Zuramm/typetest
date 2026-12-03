@@ -136,10 +136,12 @@ struct RequirementSettings: Codable, Equatable {
 
 struct DisplaySettings: Codable, Equatable {
     var paceCaret: PaceCaretSetting
+    var smoothPaceCaret: Bool
     var hitErrorBar: String
 
     enum CodingKeys: String, CodingKey {
         case paceCaret = "pace_caret"
+        case smoothPaceCaret = "smooth_pace_caret"
         case hitErrorBar = "hit_error_bar"
     }
 }

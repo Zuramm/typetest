@@ -158,6 +158,8 @@ struct GeneralTab: View {
                     }
                     Section("Display") {
                         PaceCaretControl(title: "Pace caret", value: general.display.paceCaret)
+                        Toggle("Smooth pace caret", isOn: general.display.smoothPaceCaret)
+                            .help("Off: the caret jumps to each character at the moment to type it")
                         ChoicePicker(title: "Hit error bar", selection: general.display.hitErrorBar, choices: Choices.hitErrorBar)
                         Toggle("Standardize typography", isOn: general.text.standardizeTypography)
                     }

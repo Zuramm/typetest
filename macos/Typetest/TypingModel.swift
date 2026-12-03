@@ -62,6 +62,9 @@ final class TypingModel {
     private(set) var state = State.typing
     private(set) var metrics: Metrics?
 
+    /// Whether the pace caret glides through each character or jumps to it when it is due;
+    /// read from `config.toml` as each test starts, so the settings window applies to the next.
+    @ObservationIgnored private var smoothPaceCaret = true
     /// Speed of the pace caret for the current test; `nil` when it is off.
     private(set) var paceWpm: Double?
     /// What the hit error bar measures against for the current test; `nil` when it is off.
@@ -92,7 +95,7 @@ final class TypingModel {
             fileSettings = try loadSettings()
         } catch {
             self.arguments = nil
-            self.fileSettings = AppSettings(paceWpm: nil, hitReference: nil)
+            self.fileSettings = AppSettings(paceWpm: nil, hitReference: nil, smoothPaceCaret: true)
             self.error = Self.message(for: error)
             return
         }
@@ -392,6 +395,7 @@ final class TypingModel {
         self.title = title
         self.language = language
         self.paceWpm = paceWpm
+        smoothPaceCaret = (try? loadSettings())?.smoothPaceCaret ?? true
         self.hitReference = hitReference
         hitEdgeLabels = hitReference.map { Typetest.hitEdgeLabels(reference: $0) }
         display = session.display()
@@ -425,8 +429,13 @@ final class TypingModel {
 
     /// Where the pace caret is right now, while a test runs and it is turned on.
     func pace() -> Pace? {
-        guard let session, let paceWpm, screen == .test, state == .typing else { return nil }
-        return session.pace(wpm: paceWpm)
+        guard let session, let paceWpm, screen == .test, state == .typing,
+              var pace = session.pace(wpm: paceWpm) else { return nil }
+        if !smoothPaceCaret {
+            // At the start of the character that is due, until the next one is.
+            pace.fraction = 0
+        }
+        return pace
     }
 
     /// `pressedAgo`: seconds since the key was pressed, from its event.
