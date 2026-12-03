@@ -54,7 +54,12 @@ struct ContentView: View {
                     }
                     TypingView(model: model)
                     if model.state != .typing {
-                        ResultsView(state: model.state, metrics: model.metrics, inProfile: model.runName != nil)
+                        ResultsView(
+                            state: model.state,
+                            metrics: model.metrics,
+                            keystrokeTimes: model.keystrokeTimes,
+                            inProfile: model.runName != nil
+                        )
                     }
                 }
                 .padding(32)

@@ -72,6 +72,8 @@ final class TypingModel {
     @ObservationIgnored private var finalHitBar: HitBar?
     /// The whole test's timing for the heatmap that replaces the bar once the test is over.
     private(set) var hitSummary: HitSummary?
+    /// When each key of the finished test was pressed, in ms since the first one.
+    private(set) var keystrokeTimes: [Double] = []
 
     /// The test file from the command line; tests come from a profile when `nil`.
     private let arguments: LaunchArguments?
@@ -398,6 +400,7 @@ final class TypingModel {
         metrics = nil
         finalHitBar = nil
         hitSummary = nil
+        keystrokeTimes = []
         error = nil
         keyboard = KeyboardSwitch(language: language)
         screen = .test
@@ -465,6 +468,7 @@ final class TypingModel {
 
     private func finish(_ state: State, _ session: Session) {
         metrics = session.metrics()
+        keystrokeTimes = session.keystrokeTimesMs()
         finalHitBar = hitReference.map { reference in
             let bar = session.hitBar(reference: reference, windowMs: 0)
             return HitBar(ticks: [], drift: bar.average, average: bar.average)

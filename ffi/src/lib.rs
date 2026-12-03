@@ -456,6 +456,17 @@ impl Session {
         logic::test_duration(self.lock().runner().timestamps()).as_secs_f64()
     }
 
+    /// Each keystroke's time in ms since the first one, deletes included, for the plot of
+    /// when keys were pressed.
+    pub fn keystroke_times_ms(&self) -> Vec<f64> {
+        let session = self.lock();
+        let timestamps = session.runner().timestamps();
+        let Some(&first) = timestamps.first() else {
+            return Vec::new();
+        };
+        timestamps.iter().map(|&at| (at - first).as_secs_f64() * 1000.0).collect()
+    }
+
     pub fn metrics(&self) -> Option<Metrics> {
         let session = self.lock();
         let runner = session.runner();
@@ -632,6 +643,17 @@ mod tests {
         assert_eq!(summary.density.len(), 50);
         assert_eq!(summary.positions.len(), 2);
         assert!(summary.spread.is_some());
+    }
+
+    #[test]
+    fn keystroke_times_start_at_the_first_key() {
+        let session = Session::new("abc".into());
+        assert!(session.keystroke_times_ms().is_empty());
+        session.key_char("a".into(), 0.3);
+        session.key_char("b".into(), 0.1);
+        let times = session.keystroke_times_ms();
+        assert_eq!(times[0], 0.0);
+        assert!((times[1] - 200.0).abs() < 5.0, "{times:?}");
     }
 
     #[test]
