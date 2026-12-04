@@ -13,6 +13,7 @@ struct TypingView: NSViewRepresentable {
         view.onReturn = { model.next() }
         view.onEscape = { model.escape() }
         view.pace = { model.pace() }
+        view.paceBeat = { model.paceBeat() }
         view.hitBar = { model.hitBar(window: TypingNSView.tickFade) }
         return view
     }

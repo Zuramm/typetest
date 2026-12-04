@@ -67,6 +67,8 @@ final class TypingModel {
     @ObservationIgnored private var smoothPaceCaret = true
     /// Speed of the pace caret for the current test; `nil` when it is off.
     private(set) var paceWpm: Double?
+    /// When the test was shown, until its first keystroke: the pace dot beats from here.
+    @ObservationIgnored private var waitingSince: Date?
     /// What the hit error bar measures against for the current test; `nil` when it is off.
     private(set) var hitReference: HitReference?
     /// Labels for the hit error bar's early and late edge.
@@ -396,6 +398,7 @@ final class TypingModel {
         self.language = language
         self.paceWpm = paceWpm
         smoothPaceCaret = (try? loadSettings())?.smoothPaceCaret ?? true
+        waitingSince = Date()
         self.hitReference = hitReference
         hitEdgeLabels = hitReference.map { Typetest.hitEdgeLabels(reference: $0) }
         display = session.display()
@@ -438,6 +441,15 @@ final class TypingModel {
         return pace
     }
 
+    /// Before the first keystroke, with the pace caret on: whether the dot beating the pace
+    /// (one beat per character) is lit right now; `nil` hides it.
+    func paceBeat() -> Bool? {
+        guard let waitingSince, let paceWpm, paceWpm > 0, screen == .test, state == .typing else { return nil }
+        let beat = 60 / (paceWpm * 5)
+        let phase = Date().timeIntervalSince(waitingSince).truncatingRemainder(dividingBy: beat) / beat
+        return phase < 0.4
+    }
+
     /// `pressedAgo`: seconds since the key was pressed, from its event.
     func type(_ text: String, pressedAgo: TimeInterval) {
         guard let session, screen == .test, state == .typing else { return }
@@ -460,6 +472,7 @@ final class TypingModel {
 
     private func apply(_ step: Step, _ session: Session) {
         if step != .unchanged {
+            waitingSince = nil
             updateTimer(session)
         }
         switch step {
