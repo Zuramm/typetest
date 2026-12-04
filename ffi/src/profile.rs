@@ -220,7 +220,8 @@ pub struct RunSelection {
 pub enum RunOutcome {
     Done,
     Failed,
-    /// Ends the profile.
+    /// Ended early: recorded as canceled, and the drill never sees it. `next` offers the
+    /// same test again.
     Canceled,
 }
 
@@ -340,7 +341,8 @@ impl ProfileRun {
     }
 
     /// Records how the previous test ended (pass `None` to start) and runs the script to its
-    /// next test. A canceled test ends the profile.
+    /// next test. A canceled test is offered again with a fresh session, without resuming the
+    /// script, which only knows done and failed tests.
     pub fn next(&self, outcome: Option<RunOutcome>) -> Result<ProfileStep, FfiError> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *inner;
@@ -353,10 +355,7 @@ impl ProfileRun {
             let runner_outcome = match outcome {
                 RunOutcome::Done => profiles::Outcome::Done,
                 RunOutcome::Failed => profiles::Outcome::Failed,
-                RunOutcome::Canceled => {
-                    inner.finished = true;
-                    return Ok(ProfileStep::Finished);
-                }
+                RunOutcome::Canceled => return Ok(inner.begin(current.test)),
             };
             let session = current.session.lock();
             result = Some(profiles::TestResult::new(session.runner(), runner_outcome, &requirements));
@@ -370,23 +369,28 @@ impl ProfileRun {
                 inner.finished = true;
                 Ok(ProfileStep::Finished)
             }
-            profiles::Step::Test(test) => {
-                let session = Arc::new(Session::with_rules(test.text.clone(), test.settings.input_rules()));
-                let step = ProfileTest {
-                    session: session.clone(),
-                    title: test.metadata.title.clone(),
-                    language: test.metadata.language.clone(),
-                    pace_wpm: test.settings.pace_wpm(),
-                    hit_reference: test.settings.hit_reference().map(Into::into),
-                };
-                inner.current = Some(Current {
-                    session,
-                    test: *test,
-                    started_at_ms: now_ms(),
-                });
-                Ok(ProfileStep::Test { test: step })
-            }
+            profiles::Step::Test(test) => Ok(inner.begin(*test)),
         }
+    }
+}
+
+impl Inner {
+    /// Makes `test` the current one, with a fresh session.
+    fn begin(&mut self, test: profiles::PreparedTest) -> ProfileStep {
+        let session = Arc::new(Session::with_rules(test.text.clone(), test.settings.input_rules()));
+        let step = ProfileTest {
+            session: session.clone(),
+            title: test.metadata.title.clone(),
+            language: test.metadata.language.clone(),
+            pace_wpm: test.settings.pace_wpm(),
+            hit_reference: test.settings.hit_reference().map(Into::into),
+        };
+        self.current = Some(Current {
+            session,
+            test,
+            started_at_ms: now_ms(),
+        });
+        ProfileStep::Test { test: step }
     }
 }
 
