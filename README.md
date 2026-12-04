@@ -38,11 +38,13 @@ You can find the precompiled linux, mac, and windows version in the repeases sec
 
 ## Install
 
-You can install typetest by cloning it and running `cargo install`
+Clone the repository and run the install script of the client you want. Both build with
+`cargo install` into Cargo's bin directory (`~/.cargo/bin` unless `CARGO_INSTALL_ROOT` is set):
 
 ```sh
 git clone git@github.com:Zuramm/typetest.git
-cargo install
+typetest/scripts/install-cli.sh   # typetest-cli, the inline terminal client
+typetest/scripts/install-tui.sh   # typetest-tui, the fullscreen client
 ```
 
 ## macOS app (experimental)
