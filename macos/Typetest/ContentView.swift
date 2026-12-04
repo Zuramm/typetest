@@ -57,7 +57,7 @@ struct ContentView: View {
                         ResultsView(
                             state: model.state,
                             metrics: model.metrics,
-                            keystrokeTimes: model.keystrokeTimes,
+                            keystrokePlot: model.keystrokePlot,
                             inProfile: model.runName != nil
                         )
                     }

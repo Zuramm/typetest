@@ -4,8 +4,8 @@ import SwiftUI
 struct ResultsView: View {
     let state: TypingModel.State
     let metrics: Metrics?
-    /// When each key was pressed, in ms since the first one.
-    let keystrokeTimes: [Double]
+    /// When each key was pressed.
+    let keystrokePlot: KeystrokePlot?
     /// In a profile, Return moves on and Esc stops it; otherwise ⌘R restarts and Esc quits.
     let inProfile: Bool
 
@@ -23,8 +23,8 @@ struct ResultsView: View {
                     stat("consistency", String(format: "%.2f%%", metrics.consistency))
                 }
             }
-            if keystrokeTimes.count > 1 {
-                KeystrokePlot(times: keystrokeTimes)
+            if let keystrokePlot, keystrokePlot.keys.count > 1 {
+                KeystrokeChart(plot: keystrokePlot)
             }
             Text(inProfile ? "⏎ next test · esc stop" : "⌘R restart · esc quit")
                 .font(.caption)
@@ -43,18 +43,47 @@ struct ResultsView: View {
     }
 }
 
-/// A tick for every keystroke along the test's time, so pauses and bursts show as gaps and
-/// dense stretches.
-struct KeystrokePlot: View {
-    let times: [Double]
+/// A tick for every keystroke along the test's time, so bursts show as dense stretches and
+/// hesitations as gaps. Ticks are colored like the letters they typed, deletions are gray with
+/// a dot on top, and pauses over 2 s shrink to a narrow hatched band.
+struct KeystrokeChart: View {
+    let plot: KeystrokePlot
 
     var body: some View {
-        Chart(times.indices, id: \.self) { index in
-            RuleMark(x: .value("Time", times[index] / 1000))
-                .lineStyle(StrokeStyle(lineWidth: 1))
-                .foregroundStyle(.primary.opacity(0.6))
+        Chart {
+            ForEach(plot.keys.indices, id: \.self) { index in
+                let key = plot.keys[index]
+                RuleMark(x: .value("Time", key.atMs / 1000))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Self.color(for: key.kind))
+                if key.kind == nil {
+                    PointMark(x: .value("Time", key.atMs / 1000), y: .value("Top", 1))
+                        .symbol(.circle)
+                        .symbolSize(12)
+                        .foregroundStyle(Self.color(for: nil))
+                }
+            }
         }
-        .chartXScale(domain: 0...max(times.last ?? 0, 1) / 1000)
+        .chartXScale(domain: 0...max(plot.keys.last?.atMs ?? 0, 1) / 1000)
+        .chartYScale(domain: 0...1.1)
+        .chartBackground { proxy in
+            GeometryReader { geometry in
+                if let plotFrame = proxy.plotFrame {
+                    let frame = geometry[plotFrame]
+                    ForEach(plot.pauses.indices, id: \.self) { index in
+                        let pause = plot.pauses[index]
+                        if let start = proxy.position(forX: pause.startMs / 1000),
+                           let end = proxy.position(forX: pause.endMs / 1000)
+                        {
+                            Hatch()
+                                .frame(width: end - start, height: frame.height)
+                                .offset(x: frame.minX + start, y: frame.minY)
+                                .help("Paused \(pause.lengthMs / 1000, format: .number.precision(.fractionLength(1))) s")
+                        }
+                    }
+                }
+            }
+        }
         .chartXAxis {
             AxisMarks { value in
                 AxisGridLine()
@@ -69,6 +98,33 @@ struct KeystrokePlot: View {
         .chartYAxis(.hidden)
         .frame(maxWidth: 640)
         .frame(height: 56)
-        .help("Every keystroke over the test's time")
+        .help("Every keystroke over the test's time, without pauses over 2 s")
+    }
+
+    /// The colors the typed letters get; a deletion types no letter.
+    private static func color(for kind: Kind?) -> Color {
+        switch kind {
+        case .correct: Color(nsColor: .labelColor).opacity(0.6)
+        case .incorrect, .additional: Color(nsColor: .systemRed)
+        case .missed, nil: Color(nsColor: .tertiaryLabelColor)
+        }
+    }
+}
+
+/// Diagonal lines filling a pause's band.
+private struct Hatch: View {
+    var body: some View {
+        Canvas { context, size in
+            var lines = Path()
+            let spacing: CGFloat = 4
+            var x = -size.height
+            while x < size.width {
+                lines.move(to: CGPoint(x: x, y: size.height))
+                lines.addLine(to: CGPoint(x: x + size.height, y: 0))
+                x += spacing
+            }
+            context.clip(to: Path(CGRect(origin: .zero, size: size)))
+            context.stroke(lines, with: .color(.secondary.opacity(0.5)), lineWidth: 1)
+        }
     }
 }

@@ -85,6 +85,35 @@ pub struct Tick {
     pub zone: HitZone,
 }
 
+/// How wide a pause over [`logic::MAX_INTERVAL`] is drawn on the keystroke plot.
+pub const PAUSE_WIDTH_MS: f64 = 400.0;
+
+/// When keys were pressed, see [`Session::keystroke_plot`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KeystrokePlot {
+    pub keys: Vec<PlotKey>,
+    pub pauses: Vec<Pause>,
+}
+
+/// One keystroke on the keystroke plot.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct PlotKey {
+    /// Since the first keystroke, with pauses shrunk.
+    pub at_ms: f64,
+    /// The typed character's verdict when it was typed; `None` for a deletion.
+    pub kind: Option<Kind>,
+}
+
+/// A pause over [`logic::MAX_INTERVAL`] on the keystroke plot, between two keystrokes.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct Pause {
+    /// Where it is drawn, [`PAUSE_WIDTH_MS`] wide.
+    pub start_ms: f64,
+    pub end_ms: f64,
+    /// How long it really was.
+    pub length_ms: f64,
+}
+
 /// Where the hit error bar's pointer is, see [`logic::Drift`].
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Drift {
@@ -460,15 +489,39 @@ impl Session {
         logic::typing_time(self.lock().runner().timestamps()).as_secs_f64()
     }
 
-    /// Each keystroke's time in ms since the first one, deletes included, for the plot of
-    /// when keys were pressed.
-    pub fn keystroke_times_ms(&self) -> Vec<f64> {
+    /// Every keystroke on the time since the first one, deletes included, for the plot of
+    /// when keys were pressed. Pauses over [`logic::MAX_INTERVAL`] shrink to [`PAUSE_WIDTH_MS`].
+    pub fn keystroke_plot(&self) -> KeystrokePlot {
         let session = self.lock();
-        let timestamps = session.runner().timestamps();
-        let Some(&first) = timestamps.first() else {
-            return Vec::new();
-        };
-        timestamps.iter().map(|&at| (at - first).as_secs_f64() * 1000.0).collect()
+        let runner = session.runner();
+        let (_, kinds, _, _) = runner.correction();
+        // The verdicts of the typed characters in typing order, one per `Input::Character`.
+        let mut verdicts = kinds.into_iter().filter(|kind| *kind != InputKind::Missed);
+        let max_interval_ms = logic::MAX_INTERVAL.as_secs_f64() * 1000.0;
+        let mut plot = KeystrokePlot { keys: Vec::new(), pauses: Vec::new() };
+        let mut previous: Option<(std::time::Instant, f64)> = None;
+        for (input, &at) in runner.inputs().iter().zip(runner.timestamps()) {
+            let at_ms = match previous {
+                None => 0.0,
+                Some((then, then_ms)) => {
+                    let gap_ms = (at - then).as_secs_f64() * 1000.0;
+                    if gap_ms > max_interval_ms {
+                        let end_ms = then_ms + PAUSE_WIDTH_MS;
+                        plot.pauses.push(Pause { start_ms: then_ms, end_ms, length_ms: gap_ms });
+                        end_ms
+                    } else {
+                        then_ms + gap_ms
+                    }
+                }
+            };
+            let kind = match input {
+                logic::Input::Character(_) => verdicts.next().map(Into::into),
+                logic::Input::DeleteLetter | logic::Input::DeleteWord(_) => None,
+            };
+            plot.keys.push(PlotKey { at_ms, kind });
+            previous = Some((at, at_ms));
+        }
+        plot
     }
 
     pub fn metrics(&self) -> Option<Metrics> {
@@ -650,14 +703,39 @@ mod tests {
     }
 
     #[test]
-    fn keystroke_times_start_at_the_first_key() {
+    fn keystroke_plot_starts_at_the_first_key() {
         let session = Session::new("abc".into());
-        assert!(session.keystroke_times_ms().is_empty());
+        assert!(session.keystroke_plot().keys.is_empty());
         session.key_char("a".into(), 0.3);
         session.key_char("b".into(), 0.1);
-        let times = session.keystroke_times_ms();
-        assert_eq!(times[0], 0.0);
-        assert!((times[1] - 200.0).abs() < 5.0, "{times:?}");
+        let keys = session.keystroke_plot().keys;
+        assert_eq!(keys[0].at_ms, 0.0);
+        assert!((keys[1].at_ms - 200.0).abs() < 5.0, "{keys:?}");
+    }
+
+    #[test]
+    fn keystroke_plot_has_verdicts_as_typed_and_deletions() {
+        let session = Session::new("abc".into());
+        session.key_char("x".into(), 0.0);
+        session.backspace(0.0);
+        session.key_char("a".into(), 0.0);
+        let kinds: Vec<_> = session.keystroke_plot().keys.iter().map(|key| key.kind).collect();
+        assert_eq!(kinds, vec![Some(Kind::Incorrect), None, Some(Kind::Correct)]);
+    }
+
+    #[test]
+    fn keystroke_plot_shrinks_long_pauses() {
+        let session = Session::new("abc".into());
+        session.key_char("a".into(), 3.5);
+        session.key_char("b".into(), 0.5);
+        session.key_char("c".into(), 0.0);
+        let plot = session.keystroke_plot();
+        assert_eq!(plot.pauses.len(), 1, "{plot:?}");
+        let pause = plot.pauses[0];
+        assert_eq!((pause.start_ms, pause.end_ms), (0.0, PAUSE_WIDTH_MS));
+        assert!((pause.length_ms - 3000.0).abs() < 5.0, "{pause:?}");
+        assert_eq!(plot.keys[1].at_ms, PAUSE_WIDTH_MS);
+        assert!((plot.keys[2].at_ms - PAUSE_WIDTH_MS - 500.0).abs() < 5.0, "{plot:?}");
     }
 
     #[test]
