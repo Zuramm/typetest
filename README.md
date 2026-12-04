@@ -62,6 +62,10 @@ macos/scripts/run.sh sample/test.txt
 macos/scripts/run.sh english-200.txt random 20
 ```
 
+To install it, `macos/scripts/install.sh` builds the Release configuration and copies
+`Typetest.app` into `/Applications` (or the directory given as its argument), replacing an
+installed one.
+
 You can also open `macos/Typetest.xcodeproj` in Xcode and press Run. The scheme passes
 `sample/test.txt` as its argument. The build phase runs `macos/scripts/build-rust.sh`, which builds
 the Rust library and generates the Swift bindings into `macos/Generated`.
