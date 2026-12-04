@@ -21,6 +21,18 @@ final class TypingModel {
         case typing
         case done
         case failed
+        /// Ended early with Esc in a run; ⏎ offers the same test again.
+        case canceled
+
+        /// How the run records a test that ended in this state.
+        var outcome: RunOutcome? {
+            switch self {
+            case .typing: nil
+            case .done: .done
+            case .failed: .failed
+            case .canceled: .canceled
+            }
+        }
     }
 
     private(set) var screen = Screen.picker
@@ -324,7 +336,7 @@ final class TypingModel {
     func next() {
         guard run != nil, screen == .test, state != .typing else { return }
         guard let prepared else {
-            advance(state == .done ? .done : .failed)
+            advance(state.outcome)
             return
         }
         if prepared.step == nil {
@@ -334,10 +346,15 @@ final class TypingModel {
         prepared.whenReady { [weak self] step in self?.show(step) }
     }
 
-    /// Esc: a run ends (recording the test as it ended); a test from a file quits the app.
+    /// Esc: in a run, the first ends the test being typed and shows its results, the next
+    /// ends the run (recording the test as it ended); a test from a file quits the app.
     func escape() {
         guard run != nil else {
             NSApp.terminate(nil)
+            return
+        }
+        if screen == .test, state == .typing, let session {
+            finish(.canceled, session)
             return
         }
         stopRun()
@@ -350,11 +367,7 @@ final class TypingModel {
             then?()
             return
         }
-        let outcome: RunOutcome? = switch (screen, state) {
-        case (.test, .done): .done
-        case (.test, .failed): .failed
-        default: nil
-        }
+        let outcome = screen == .test ? state.outcome : nil
         // Off the main thread: while the script prepares a test, stopping waits for it.
         DispatchQueue.global(qos: .userInitiated).async {
             run.stop(outcome: outcome)
@@ -499,7 +512,7 @@ final class TypingModel {
         self.state = state
         updateKeyboard()
         if run != nil {
-            prepareNext(state == .done ? .done : .failed)
+            prepareNext(state.outcome)
         }
     }
 

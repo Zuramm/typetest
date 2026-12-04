@@ -15,6 +15,10 @@ struct ResultsView: View {
                 Text("Test failed")
                     .font(.headline)
                     .foregroundStyle(.red)
+            } else if state == .canceled {
+                Text("Test ended early")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
             }
             if let metrics {
                 HStack(spacing: 40) {
@@ -26,7 +30,7 @@ struct ResultsView: View {
             if let keystrokePlot, keystrokePlot.keys.count > 1 {
                 KeystrokeChart(plot: keystrokePlot)
             }
-            Text(inProfile ? "⏎ next test · esc stop" : "⌘R restart · esc quit")
+            Text(inProfile ? (state == .canceled ? "⏎ try again · esc stop" : "⏎ next test · esc stop") : "⌘R restart · esc quit")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         }
