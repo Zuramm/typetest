@@ -14,8 +14,8 @@ final class TypingNSView: NSView, NSTextInputClient {
     var onEscape: () -> Void = {}
     /// Current pace caret position, polled every frame; `nil` hides it.
     var pace: () -> Pace? = { nil }
-    /// Before the first keystroke, whether the pace dot is lit, polled every frame; `nil` hides it.
-    var paceBeat: () -> Bool? = { nil }
+    /// Before the first keystroke, how lit the pace dot is (0...1), polled every frame; `nil` hides it.
+    var paceBeat: () -> Double? = { nil }
     /// Whether to reserve room for the hit error bar under the text.
     var showsHitBar = false {
         didSet {
@@ -70,7 +70,7 @@ final class TypingNSView: NSView, NSTextInputClient {
     private var markedText = ""
     private var paceLink: CADisplayLink?
     private var currentPace: Pace?
-    private var currentPaceBeat: Bool?
+    private var currentPaceBeat: Double?
     private var currentHitBar: HitBar?
     /// Drift pointer as drawn; eases toward the real drift each frame.
     private var shownDrift: Double?
@@ -263,12 +263,15 @@ final class TypingNSView: NSView, NSTextInputClient {
         }
 
         // Left of the text, in the margin, so it moves nothing.
-        if isAcceptingInput, currentPaceBeat == true {
+        if isAcceptingInput, let beat = currentPaceBeat, beat > 0 {
             let caret = caretRect(at: cursorIndex)
             let size: CGFloat = 6
             let dot = NSRect(x: caret.minX - 10 - size / 2, y: caret.midY - size / 2, width: size, height: size)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.cgContext.setAlpha(CGFloat(beat))
             NSColor.secondaryLabelColor.setFill()
             NSBezierPath(ovalIn: dot).fill()
+            NSGraphicsContext.restoreGraphicsState()
         }
 
         if showsHitBar {

@@ -454,13 +454,14 @@ final class TypingModel {
         return pace
     }
 
-    /// Before the first keystroke, with the pace caret on: whether the dot beating the pace
-    /// (one beat per character) is lit right now; `nil` hides it.
-    func paceBeat() -> Bool? {
+    /// Before the first keystroke, with the pace caret on: how lit the dot beating the pace
+    /// (one beat per character) is right now, from 1 at each beat fading to 0 by the next;
+    /// `nil` hides it.
+    func paceBeat() -> Double? {
         guard let waitingSince, let paceWpm, paceWpm > 0, screen == .test, state == .typing else { return nil }
         let beat = 60 / (paceWpm * 5)
         let phase = Date().timeIntervalSince(waitingSince).truncatingRemainder(dividingBy: beat) / beat
-        return phase < 0.4
+        return 1 - phase
     }
 
     /// `pressedAgo`: seconds since the key was pressed, from its event.
