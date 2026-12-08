@@ -441,12 +441,13 @@ impl Run {
         };
         let (_, drill_function, typed_seconds) = setup().map_err(lua_error)?;
 
-        let state_key = match (&selection.profile, drill) {
-            (Some(profile), _) => profile.clone(),
-            (None, Some(drill)) => format!("{}-{}", drill.id, source.id),
-            (None, None) => format!("{}-{}", generator.id, source.id),
-        };
-        let state_path = state_dir.join(format!("{}.json", file_name(&state_key)));
+        let state_path = state_path(
+            state_dir,
+            selection.profile.as_deref(),
+            drill.as_ref().map(|d| d.id.as_str()),
+            &generator.id,
+            &source.id,
+        );
         let saved = fs::read_to_string(&state_path)
             .ok()
             .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
@@ -681,6 +682,23 @@ pub fn state_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("typetest")
         .join("profiles")
+}
+
+/// The file a run's `state()` is saved in: by the profile, or else by the drill (the generator
+/// without one) and the source.
+pub fn state_path(
+    state_dir: &Path,
+    profile: Option<&str>,
+    drill: Option<&str>,
+    generator: &str,
+    source: &str,
+) -> PathBuf {
+    let key = match (profile, drill) {
+        (Some(profile), _) => profile.to_owned(),
+        (None, Some(drill)) => format!("{drill}-{source}"),
+        (None, None) => format!("{generator}-{source}"),
+    };
+    state_dir.join(format!("{}.json", file_name(&key)))
 }
 
 fn file_name(name: &str) -> String {
@@ -1055,6 +1073,13 @@ script = "script.lua"
         let round_two = expect_test(run.next(&base, Some(result(true, 1.0))));
         assert_eq!(round_two.text, "th he");
         drop(run);
+        // Saved by the profile alone, where the app looks for it.
+        let path = state_path(&dir.0.join("state"), Some("ladder"), Some("other"), "random", "words");
+        assert!(path.ends_with("state/ladder.json") && path.exists(), "{}", path.display());
+        let without_profile = state_path(Path::new("s"), None, Some("ladder"), "chunks", "ngrams");
+        assert_eq!(without_profile, Path::new("s/ladder-ngrams.json"));
+        let without_drill = state_path(Path::new("s"), None, None, "my gen", "ngrams");
+        assert_eq!(without_drill, Path::new("s/my_gen-ngrams.json"));
 
         // The state comes back: the next run starts at c = 2 and ends after c = 3 (`top`).
         let mut run = start(&dir, &settings, &selection);
