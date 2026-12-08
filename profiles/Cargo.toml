@@ -6,7 +6,7 @@ description.workspace = true
 
 [dependencies]
 dirs = "6.0.0"
-logic = { version = "0.1.0", path = "../logic" }
+logic = { version = "0.2.0", path = "../logic" }
 mlua = { version = "0.12.3", features = ["lua54", "vendored", "serialize", "send"] }
 rand = "0.9.2"
 rusqlite = { version = "0.40.1", features = ["bundled"] }

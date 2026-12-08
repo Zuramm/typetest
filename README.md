@@ -34,7 +34,9 @@ letters count as missed, extra ones as extra, and the rest of the text still lin
 
 ## Download
 
-You can find the precompiled linux, mac, and windows version in the repeases section.
+Precompiled `typetest-cli` and `typetest-tui` binaries for Linux (x86_64, static musl), macOS
+(Apple Silicon and Intel) and Windows (x86_64) are attached to each release on the releases
+page. The Windows build is untested.
 
 ## Install
 
