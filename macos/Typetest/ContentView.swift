@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -172,6 +173,7 @@ struct StartScreen: View {
                 }
                 .disabled(model.drills.isEmpty)
                 TimerPicker(model: model)
+                SavedStateRow(model: model)
             }
             if !model.generatorParams.isEmpty {
                 Section(model.generator?.name ?? "Generator") {
@@ -267,5 +269,133 @@ struct TimerPicker: View {
             }
         }
         .pickerStyle(.menu)
+    }
+}
+
+/// What the selection's scripts keep with `typetest.state()`: shown and edited as JSON in a
+/// sheet, or deleted so they start afresh.
+struct SavedStateRow: View {
+    @Bindable var model: TypingModel
+    /// The saved state, read again whenever the selection changes or the start screen shows.
+    @State private var saved: String?
+    @State private var draft: StateDraft?
+    @State private var confirmingReset = false
+
+    var body: some View {
+        LabeledContent("Saved state") {
+            HStack(spacing: 8) {
+                if saved == nil {
+                    Text("None")
+                        .foregroundStyle(.secondary)
+                }
+                Button(saved == nil ? "Add…" : "Edit…") {
+                    draft = StateDraft(text: saved ?? "{}")
+                }
+                if saved != nil {
+                    Button("Reset…") { confirmingReset = true }
+                }
+            }
+        }
+        .help("What the scripts keep between runs with typetest.state(). It is saved for the profile, or without one for the drill (or generator) and source.")
+        .disabled(model.selection == nil)
+        .task(id: model.selection) { saved = model.savedState() }
+        .sheet(item: $draft) { draft in
+            StateEditor(text: draft.text) { json in
+                let error = model.saveState(json)
+                if error == nil { saved = model.savedState() }
+                return error
+            }
+        }
+        .confirmationDialog("Reset the saved state?", isPresented: $confirmingReset) {
+            Button("Reset", role: .destructive) {
+                model.resetState()
+                saved = model.savedState()
+            }
+        } message: {
+            Text("The scripts start afresh on the next run. This can't be undone.")
+        }
+    }
+}
+
+struct StateDraft: Identifiable {
+    let id = UUID()
+    var text: String
+}
+
+/// The saved state as JSON to edit. Save keeps the sheet open with the error if the JSON
+/// isn't valid.
+struct StateEditor: View {
+    @State var text: String
+    /// Saves the text; the error's message if it couldn't.
+    let save: (String) -> String?
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Saved state")
+                .font(.headline)
+            PlainTextEditor(text: $text)
+                .frame(minWidth: 460, idealWidth: 560, minHeight: 220, idealHeight: 360)
+            if let error {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    error = save(text)
+                    if error == nil { dismiss() }
+                }
+                .keyboardShortcut("s")
+            }
+        }
+        .padding(20)
+    }
+}
+
+/// A monospaced text area without smart quotes, dashes or other substitutions, which would
+/// break JSON.
+struct PlainTextEditor: NSViewRepresentable {
+    @Binding var text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSTextView.scrollableTextView()
+        scrollView.borderType = .bezelBorder
+        let textView = scrollView.documentView as! NSTextView
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        textView.textContainerInset = NSSize(width: 6, height: 6)
+        textView.string = text
+        textView.delegate = context.coordinator
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let textView = scrollView.documentView as! NSTextView
+        if textView.string != text { textView.string = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) { self.text = text }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            text.wrappedValue = textView.string
+        }
     }
 }

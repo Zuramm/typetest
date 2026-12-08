@@ -2,6 +2,8 @@
 //! `config.toml`, see the `profiles` crate.
 
 use std::collections::HashMap;
+use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -213,6 +215,64 @@ pub struct RunSelection {
     pub drill: Option<String>,
     pub args: HashMap<String, ParamValue>,
     pub drill_args: HashMap<String, ParamValue>,
+}
+
+fn state_file(selection: &RunSelection) -> PathBuf {
+    profiles::state_path(
+        &profiles::state_dir(),
+        selection.profile.as_deref(),
+        selection.drill.as_deref(),
+        &selection.generator,
+        &selection.source,
+    )
+}
+
+fn state_error(path: &std::path::Path, e: impl std::fmt::Display) -> FfiError {
+    FfiError::Profile {
+        message: format!("{}: {e}", path.display()),
+    }
+}
+
+/// The `state()` scripts saved for what `selection` would run, as indented JSON; `None` when
+/// there is none yet.
+#[uniffi::export]
+pub fn read_state(selection: RunSelection) -> Result<Option<String>, FfiError> {
+    let path = state_file(&selection);
+    match fs::read_to_string(&path) {
+        Ok(json) => Ok(Some(json)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(state_error(&path, e)),
+    }
+}
+
+/// Replaces the saved state of what `selection` would run; `json` must be an object or array,
+/// which is what `state()` gives scripts.
+#[uniffi::export]
+pub fn write_state(selection: RunSelection, json: String) -> Result<(), FfiError> {
+    let path = state_file(&selection);
+    let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| FfiError::Profile {
+        message: format!("the state isn't valid JSON: {e}"),
+    })?;
+    if !value.is_object() && !value.is_array() {
+        return Err(FfiError::Profile {
+            message: "the state must be a JSON object, like {}".to_owned(),
+        });
+    }
+    let json = serde_json::to_string_pretty(&value).map_err(|e| state_error(&path, e))?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| state_error(&path, e))?;
+    }
+    fs::write(&path, json).map_err(|e| state_error(&path, e))
+}
+
+/// Deletes the saved state of what `selection` would run, so its scripts start afresh.
+#[uniffi::export]
+pub fn reset_state(selection: RunSelection) -> Result<(), FfiError> {
+    let path = state_file(&selection);
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(state_error(&path, e)),
+        _ => Ok(()),
+    }
 }
 
 /// How the app's last test of a run ended.

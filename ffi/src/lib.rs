@@ -15,8 +15,8 @@ pub use config::{
     ConfigEntry,
 };
 pub use profile::{
-    load_library, DrillInfo, GeneratorInfo, Library, Param, ParamKind, ParamValue, ProfileInfo, ProfileRun, ProfileStep,
-    ProfileTest, RunOutcome, RunSelection, SourceInfo,
+    load_library, read_state, reset_state, write_state, DrillInfo, GeneratorInfo, Library, Param, ParamKind, ParamValue,
+    ProfileInfo, ProfileRun, ProfileStep, ProfileTest, RunOutcome, RunSelection, SourceInfo,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]

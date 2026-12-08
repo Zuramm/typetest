@@ -230,13 +230,10 @@ final class TypingModel {
         }
     }
 
-    /// The running run's profile; `nil` on the start screen or without a profile.
-    private(set) var runningProfileId: String?
-
-    /// Runs what the start screen shows.
-    func start() {
-        guard let sourceId, let generatorId else { return }
-        let selection = RunSelection(
+    /// What the start screen would run; `nil` until a source and generator are picked.
+    var selection: RunSelection? {
+        guard let sourceId, let generatorId else { return nil }
+        return RunSelection(
             profile: profileId,
             source: sourceId,
             generator: generatorId,
@@ -244,6 +241,50 @@ final class TypingModel {
             args: args,
             drillArgs: drillId == nil ? [:] : drillArgs
         )
+    }
+
+    // MARK: - Saved state
+
+    /// What the selection's scripts keep with `typetest.state()`, as JSON; `nil` when there is
+    /// none yet. It is saved by profile, or else by drill (or generator) and source.
+    func savedState() -> String? {
+        guard let selection else { return nil }
+        do {
+            return try Typetest.readState(selection: selection)
+        } catch {
+            errorReport = ErrorReport(title: "The saved state couldn't be read", message: Self.message(for: error))
+            return nil
+        }
+    }
+
+    /// Replaces the selection's saved state; the error's message if `json` isn't a JSON object
+    /// or can't be written.
+    func saveState(_ json: String) -> String? {
+        guard let selection else { return nil }
+        do {
+            try Typetest.writeState(selection: selection, json: json)
+            return nil
+        } catch {
+            return Self.message(for: error)
+        }
+    }
+
+    /// Deletes the selection's saved state, so its scripts start afresh.
+    func resetState() {
+        guard let selection else { return }
+        do {
+            try Typetest.resetState(selection: selection)
+        } catch {
+            errorReport = ErrorReport(title: "The saved state couldn't be reset", message: Self.message(for: error))
+        }
+    }
+
+    /// The running run's profile; `nil` on the start screen or without a profile.
+    private(set) var runningProfileId: String?
+
+    /// Runs what the start screen shows.
+    func start() {
+        guard let selection else { return }
         do {
             run = try ProfileRun(selection: selection, timer: timerMinutes)
         } catch {
